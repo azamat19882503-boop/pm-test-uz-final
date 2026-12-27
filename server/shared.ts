@@ -1,0 +1,531 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import type { Request, Response } from 'express';
+
+export const ADMIN_STATE_FILE = '/tmp/pm_mentis_admin_state.json';
+
+export type SubPlan = '1d' | '30d' | '90d' | '180d' | '365d' | 'unlimited';
+export type SubStatus = 'active' | 'pending' | 'expired' | 'blocked';
+
+export interface ActivityEvent {
+  ts: number;
+  path: string;
+  label: string;
+  eventType: 'page' | 'demo' | 'exam' | 'bot' | 'code';
+}
+
+export interface VisitorRecord {
+  visitorId: string;
+  displayName: string;
+  telegramId: string;
+  device: string;
+  subscriberStatus: 'guest' | 'active' | 'pending' | 'expired';
+  firstSeen: number;
+  lastSeen: number;
+  pagesVisited: Record<string, number>;
+  demoCount: number;
+  examCount: number;
+  history: ActivityEvent[];
+}
+
+export interface TrafficEvent {
+  ts: number;
+  visitorId: string;
+  path: string;
+  label: string;
+}
+
+export interface ExamAttemptRecord {
+  id: string;
+  visitorId: string;
+  studentName: string;
+  isGuest: boolean;
+  section: string;
+  grade: string;
+  correctCount: number;
+  totalQuestions: number;
+  scorePercent: number;
+  durationSeconds: number;
+  createdAt: number;
+}
+
+export interface TelegramDraftRecord {
+  id: string;
+  source: 'quiz' | 'text' | 'photo';
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  subject: 'matematika' | 'mantiq' | 'ingliz_tili';
+  fromName: string;
+  createdAt: number;
+}
+
+export interface TelegramSubscriberRecord {
+  telegramId: string;
+  fullName: string;
+  username: string;
+  plan: SubPlan;
+  status: SubStatus;
+  amountUzs: number;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number | null; // null = unlimited or pending
+  accessCode: string;
+  deviceLabel: string;
+  receiptNote: string;
+  receiptFileId?: string;
+  receiptImageDataUrl?: string;
+  source?: 'telegram' | 'web';
+  contact?: string;
+  siteUserId?: string;
+  discountEligible?: boolean;
+}
+
+export interface TelegramLinkRecord {
+  userId: string;
+  telegramChatId: string;
+  fullName: string;
+  username: string;
+  linkedAt: number;
+}
+
+export interface PendingApprovalRecord {
+  userId: string;
+  telegramChatId: string;
+  fullName: string;
+  username: string;
+  plan: '30d' | '90d' | '180d' | '365d';
+  days: 30 | 90 | 180 | 365;
+  amountUzs: number;
+  status: 'pending' | 'approved' | 'rejected';
+  isPremium: boolean;
+  subscriptionEndDate: number | null;
+  receiptFileId?: string;
+  receiptNote?: string;
+  approvedAt?: number | null;
+  approvedBy?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface OlympiadState {
+  isOpen: boolean;
+  title: string;
+  nextScheduleLabel: string;
+  lastPublishedAt: number | null;
+  topParticipants: Array<{ name: string; scorePercent: number; correct: number; total: number }>;
+}
+
+export interface BotDisplayConfig {
+  botUsername: string;
+  subBotUsername: string;
+  channelUsername: string;
+  channelId: string;
+  cardNumber: string;
+  cardHolder: string;
+  adminTelegramIds: string;
+  systemClosed: boolean;
+  autoCloseDate: string;
+  discountCode: string;
+  discountPercent: number;
+  dailyQuizTime: string;
+}
+
+export interface AdminOperationalState {
+  trafficEvents: TrafficEvent[];
+  visitors: Record<string, VisitorRecord>;
+  examAttempts: ExamAttemptRecord[];
+  drafts: TelegramDraftRecord[];
+  subscribers: Record<string, TelegramSubscriberRecord>;
+  pendingApprovals: Record<string, PendingApprovalRecord>;
+  telegramLinks: Record<string, TelegramLinkRecord>;
+  olympiad: OlympiadState;
+  marketingStats: {
+    dailyQuizzesSent: number;
+    discountOffersSent: number;
+    lastMarketingSentAt: number | null;
+    todayQuestionId: string;
+    lastInactiveReminderAt?: number | null;
+    lastInactiveReminderCount?: number;
+  };
+  botConfig: BotDisplayConfig;
+}
+
+export const PLAN_PRICES: Record<SubPlan, number> = {
+  '1d': 5000,
+  '30d': 49000,
+  '90d': 119000,
+  '180d': 199000,
+  '365d': 299000,
+  unlimited: 0,
+};
+
+export const PLAN_DAYS: Record<SubPlan, number | null> = {
+  '1d': 1,
+  '30d': 30,
+  '90d': 90,
+  '180d': 180,
+  '365d': 365,
+  unlimited: null,
+};
+
+const SAFE_RECEIPT_IMAGE_RE = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+const MAX_RECEIPT_DATA_URL_LEN = 210_000;
+const MAX_STORED_RECEIPT_IMAGES = 40;
+
+export function sanitizeString(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, maxLen);
+}
+
+export function createRateLimiter(maxRequests: number, windowMs: number, message: string) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: () => void) => {
+    const ip =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0].trim()
+        : '') ||
+      req.socket.remoteAddress ||
+      'unknown';
+    const now = Date.now();
+    const bucket = buckets.get(ip);
+    if (!bucket || now >= bucket.resetAt) {
+      if (buckets.size > 5000) {
+        for (const [k, v] of buckets) {
+          if (now >= v.resetAt) buckets.delete(k);
+        }
+      }
+      buckets.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (bucket.count >= maxRequests) {
+      return res.status(429).json({ error: message });
+    }
+    bucket.count += 1;
+    return next();
+  };
+}
+
+function createDefaultAdminState(): AdminOperationalState {
+  return {
+    trafficEvents: [],
+    visitors: {},
+    examAttempts: [],
+    drafts: [],
+    subscribers: {},
+    pendingApprovals: {},
+    telegramLinks: {},
+    olympiad: {
+      isOpen: false,
+      title: 'Respublika PM Olimpiadasi',
+      nextScheduleLabel: 'Yakshanba 20:00–21:00',
+      lastPublishedAt: null,
+      topParticipants: [],
+    },
+    marketingStats: {
+      dailyQuizzesSent: 0,
+      discountOffersSent: 0,
+      lastMarketingSentAt: null,
+      todayQuestionId: '',
+    },
+    botConfig: {
+      botUsername: '@PM_Mentis_bot',
+      subBotUsername: '@PM_Test_uz_bot',
+      channelUsername: sanitizeString(process.env.TELEGRAM_CHANNEL_USERNAME || '@PM_Mentis_uz', 64),
+      channelId: sanitizeString(process.env.TELEGRAM_CHANNEL_ID || '', 64),
+      cardNumber: '',
+      cardHolder: '',
+      adminTelegramIds: sanitizeString(process.env.TELEGRAM_ADMIN_IDS || '', 200),
+      systemClosed: false,
+      autoCloseDate: '',
+      discountCode: 'PMUSTOZ20',
+      discountPercent: 20,
+      dailyQuizTime: '19:00',
+    },
+  };
+}
+
+let cachedAdminState: AdminOperationalState | null = null;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function loadAdminState(): AdminOperationalState {
+  if (cachedAdminState) return cachedAdminState;
+  try {
+    if (fs.existsSync(ADMIN_STATE_FILE)) {
+      const raw = fs.readFileSync(ADMIN_STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<AdminOperationalState>;
+      const def = createDefaultAdminState();
+      cachedAdminState = {
+        trafficEvents: Array.isArray(parsed.trafficEvents) ? parsed.trafficEvents.slice(-5000) : [],
+        visitors: parsed.visitors && typeof parsed.visitors === 'object' ? parsed.visitors : {},
+        examAttempts: Array.isArray(parsed.examAttempts) ? parsed.examAttempts.slice(-1000) : [],
+        drafts: Array.isArray(parsed.drafts) ? parsed.drafts.slice(-200) : [],
+        subscribers: parsed.subscribers && typeof parsed.subscribers === 'object' ? parsed.subscribers : {},
+        pendingApprovals:
+          parsed.pendingApprovals && typeof parsed.pendingApprovals === 'object'
+            ? parsed.pendingApprovals
+            : {},
+        telegramLinks:
+          parsed.telegramLinks && typeof parsed.telegramLinks === 'object'
+            ? parsed.telegramLinks
+            : {},
+        olympiad: { ...def.olympiad, ...(parsed.olympiad || {}) },
+        marketingStats: { ...def.marketingStats, ...(parsed.marketingStats || {}) },
+        botConfig: { ...def.botConfig, ...(parsed.botConfig || {}) },
+      };
+      return cachedAdminState;
+    }
+  } catch (err) {
+    console.warn('Could not load admin operational state:', err);
+  }
+  cachedAdminState = createDefaultAdminState();
+  return cachedAdminState;
+}
+
+export function schedulePersistAdminState(): void {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    if (!cachedAdminState) return;
+    try {
+      const tmpPath = `${ADMIN_STATE_FILE}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(cachedAdminState), 'utf8');
+      fs.renameSync(tmpPath, ADMIN_STATE_FILE);
+    } catch (err) {
+      console.warn('Could not persist admin operational state:', err);
+    }
+  }, 400);
+}
+
+export function isValidReceiptDataUrl(val: unknown): val is string {
+  return (
+    typeof val === 'string' &&
+    val.length > 32 &&
+    val.length <= MAX_RECEIPT_DATA_URL_LEN &&
+    SAFE_RECEIPT_IMAGE_RE.test(val)
+  );
+}
+
+export function pruneOldReceiptImages(state: AdminOperationalState): void {
+  const withImages = Object.values(state.subscribers)
+    .filter((s) => Boolean(s.receiptImageDataUrl))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  if (withImages.length <= MAX_STORED_RECEIPT_IMAGES) return;
+  for (const stale of withImages.slice(MAX_STORED_RECEIPT_IMAGES)) {
+    delete stale.receiptImageDataUrl;
+  }
+}
+
+export function generateWebReferenceId(): string {
+  const tail = String(Date.now()).slice(-9);
+  const rand = String(crypto.randomInt(1000, 9999));
+  return `9${tail}${rand}`;
+}
+
+export function generateAccessCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return `PM-${out}`;
+}
+
+export function getStartOfTodayMs(): number {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+export function getAdminIdList(state: AdminOperationalState): string[] {
+  const combined = [
+    process.env.ADMIN_TELEGRAM_ID || '',
+    process.env.TELEGRAM_ADMIN_IDS || '',
+    state.botConfig.adminTelegramIds || '',
+  ].join(',');
+  const ids = combined
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => /^\d{5,20}$/.test(s));
+  return Array.from(new Set(ids));
+}
+
+export function getPaymentCardNumber(state: AdminOperationalState): string {
+  const fromEnv = sanitizeString((process.env.PAYMENT_CARD_NUMBER || '').replace(/[^\d\s]/g, ''), 24);
+  if (fromEnv) return fromEnv;
+  return sanitizeString(state.botConfig.cardNumber || '', 24);
+}
+
+export function normalizeTelegramTarget(raw: string): string {
+  const cleaned = raw.trim().slice(0, 64);
+  if (!cleaned) return '';
+  if (/^-?\d{5,20}$/.test(cleaned)) return cleaned;
+  const withAt = cleaned.startsWith('@') ? cleaned : `@${cleaned}`;
+  return /^@[A-Za-z0-9_]{4,35}$/.test(withAt) ? withAt : '';
+}
+
+export function isValidSafeId(raw: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw);
+}
+
+export async function callTelegramApi(
+  token: string,
+  method: string,
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; status: number; description?: string; result?: unknown }> {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(9000),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    description?: string;
+    result?: unknown;
+  };
+  return {
+    ok: res.ok && body.ok === true,
+    status: res.status,
+    description: typeof body.description === 'string' ? body.description.slice(0, 180) : undefined,
+    result: body.result,
+  };
+}
+
+export function resolvePublicOrigin(req: Request): string {
+  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl.startsWith('https://')) return envUrl;
+  const host =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : req.get('host') || '';
+  if (host && !host.includes('localhost') && !host.includes('127.0.0.1')) {
+    return `https://${host}`;
+  }
+  return '';
+}
+
+export function syncExpiredSubscribers(state: AdminOperationalState): void {
+  const now = Date.now();
+  let changed = false;
+  for (const sub of Object.values(state.subscribers)) {
+    if (sub.status === 'active' && sub.expiresAt !== null && sub.expiresAt <= now) {
+      sub.status = 'expired';
+      sub.updatedAt = now;
+      changed = true;
+    }
+  }
+  for (const appr of Object.values(state.pendingApprovals)) {
+    if (
+      appr.status === 'approved' &&
+      appr.isPremium &&
+      appr.subscriptionEndDate !== null &&
+      appr.subscriptionEndDate <= now
+    ) {
+      appr.isPremium = false;
+      appr.updatedAt = now;
+      changed = true;
+    }
+  }
+  if (changed) schedulePersistAdminState();
+}
+
+export function computeOverview(state: AdminOperationalState, range: 'today' | '7d' | 'all') {
+  syncExpiredSubscribers(state);
+  const now = Date.now();
+  const todayStart = getStartOfTodayMs();
+  const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const cutoff = range === 'today' ? todayStart : range === '7d' ? sevenDaysAgo : 0;
+
+  const filteredEvents = state.trafficEvents.filter((e) => e.ts >= cutoff);
+  const allTodayEvents = state.trafficEvents.filter((e) => e.ts >= todayStart);
+
+  const todayUniqueSet = new Set(allTodayEvents.map((e) => e.visitorId));
+  const rangeUniqueSet = new Set(filteredEvents.map((e) => e.visitorId));
+
+  const sectionMap = new Map<
+    string,
+    { path: string; label: string; todayVisitors: Set<string>; totalVisitors: Set<string>; totalHits: number }
+  >();
+
+  for (const e of filteredEvents) {
+    const key = e.path || '/';
+    let entry = sectionMap.get(key);
+    if (!entry) {
+      entry = {
+        path: key,
+        label: e.label || key,
+        todayVisitors: new Set(),
+        totalVisitors: new Set(),
+        totalHits: 0,
+      };
+      sectionMap.set(key, entry);
+    }
+    entry.totalHits += 1;
+    entry.totalVisitors.add(e.visitorId);
+    if (e.ts >= todayStart) entry.todayVisitors.add(e.visitorId);
+  }
+
+  const totalHits = filteredEvents.length;
+  const sections = Array.from(sectionMap.values())
+    .map((s) => ({
+      path: s.path,
+      label: s.label,
+      todayUnique: s.todayVisitors.size,
+      totalUnique: s.totalVisitors.size,
+      totalViews: s.totalHits,
+      sharePercent: totalHits > 0 ? Math.round((s.totalHits / totalHits) * 100) : 0,
+    }))
+    .sort((a, b) => b.totalViews - a.totalViews);
+
+  const topSection = sections[0] ? { label: sections[0].label, views: sections[0].totalViews } : null;
+
+  const visitors = Object.values(state.visitors)
+    .sort((a, b) => b.lastSeen - a.lastSeen)
+    .slice(0, 300)
+    .map((v) => ({
+      ...v,
+      totalPages: Object.values(v.pagesVisited).reduce((acc, n) => acc + n, 0),
+      history: v.history.slice(-60).reverse(),
+    }));
+
+  const subscribers = Object.values(state.subscribers).sort((a, b) => b.updatedAt - a.updatedAt);
+  const pendingApprovals = Object.values(state.pendingApprovals).sort((a, b) => {
+    const aPend = a.status === 'pending' ? 1 : 0;
+    const bPend = b.status === 'pending' ? 1 : 0;
+    if (aPend !== bPend) return bPend - aPend;
+    return b.updatedAt - a.updatedAt;
+  });
+
+  return {
+    range,
+    traffic: {
+      totalViews: state.trafficEvents.length,
+      rangeViews: filteredEvents.length,
+      todayViews: allTodayEvents.length,
+      todayUnique: todayUniqueSet.size,
+      rangeUnique: rangeUniqueSet.size,
+      allUnique: new Set(state.trafficEvents.map((e) => e.visitorId)).size,
+      topSection,
+      sections,
+    },
+    visitors,
+    examAttempts: state.examAttempts
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 300),
+    drafts: state.drafts.slice().sort((a, b) => b.createdAt - a.createdAt),
+    subscribers,
+    pendingApprovals,
+    olympiad: state.olympiad,
+    marketingStats: state.marketingStats,
+    botStatus: {
+      botConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+      subBotConfigured: Boolean((process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()),
+      paymentConfigured: Boolean((process.env.TELEGRAM_PAYMENT_PROVIDER_TOKEN || '').trim()),
+      config: state.botConfig,
+    },
+  };
+}

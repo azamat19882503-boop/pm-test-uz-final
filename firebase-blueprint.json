@@ -1,0 +1,645 @@
+{
+  "entities": {
+    "Question": {
+      "title": "Question",
+      "description": "Cambridge Assessment style exam question for Presidential School prep (grades 3-4).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject": {
+          "type": "string",
+          "enum": ["matematika", "mantiq", "ingliz_tili"]
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["oson", "orta", "qiyin"]
+        },
+        "week": {
+          "type": "integer",
+          "description": "Curriculum week number from 1 to 36."
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["3-sinf", "4-sinf", "3-4-sinf"]
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 600
+        },
+        "options": {
+          "type": "array",
+          "description": "Exactly 4 answer choices."
+        },
+        "correctIndex": {
+          "type": "integer",
+          "description": "Zero-based index of the correct option (0 to 3)."
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 800
+        },
+        "isFreeTier": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published", "draft"]
+        },
+        "totalAttempts": {
+          "type": "integer"
+        },
+        "wrongAttempts": {
+          "type": "integer"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "imageSvg": {
+          "type": "string",
+          "maxLength": 25000,
+          "description": "Sanitized inline SVG diagram markup for geometry/logic charts."
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 150000,
+          "pattern": "^(data:image\\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+)?$",
+          "description": "Compact auto-cropped book illustration data URL (WebP/JPEG/PNG)."
+        },
+        "optionSvgs": {
+          "type": "array",
+          "description": "Optional array of 4 sanitized SVG strings corresponding to options A-D."
+        },
+        "optionImages": {
+          "type": "array",
+          "description": "Optional array of 4 compact cropped image data URLs corresponding to options A-D."
+        }
+      },
+      "required": [
+        "id",
+        "subject",
+        "difficulty",
+        "week",
+        "grade",
+        "topic",
+        "prompt",
+        "options",
+        "correctIndex",
+        "explanation",
+        "isFreeTier",
+        "status",
+        "totalAttempts",
+        "wrongAttempts",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private student or teacher profile containing PII (email) and detailed progress.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "district": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "school": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["3-sinf", "4-sinf"]
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["start", "pro", "center"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "teacher"]
+        },
+        "xp": {
+          "type": "integer"
+        },
+        "streak": {
+          "type": "integer"
+        },
+        "bestStreak": {
+          "type": "integer"
+        },
+        "lastSessionDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "ISO timestamp or YYYY-MM-DD date of the student's last completed test session for 48h inactivity reminders."
+        },
+        "goldenOwlEarned": {
+          "type": "boolean"
+        },
+        "mockTickets": {
+          "type": "integer"
+        },
+        "aiExplanationsUsedToday": {
+          "type": "integer"
+        },
+        "aiUsageDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "totalAnswered": {
+          "type": "integer"
+        },
+        "totalCorrect": {
+          "type": "integer"
+        },
+        "wrongQuestionIds": {
+          "type": "array"
+        },
+        "completedQuestionIds": {
+          "type": "array"
+        },
+        "isPro": {
+          "type": "boolean",
+          "description": "Whether the student currently has an active PRO subscription granted by an admin."
+        },
+        "proExpiresAt": {
+          "type": "integer",
+          "description": "Optional UTC timestamp in milliseconds when PRO expires, or null for unlimited."
+        },
+        "isPremium": {
+          "type": "boolean",
+          "description": "Alias synchronized with isPro indicating active premium subscription status."
+        },
+        "subscriptionEndDate": {
+          "type": "integer",
+          "description": "UTC timestamp in milliseconds when the premium subscription expires, or null for unlimited."
+        },
+        "telegramChatId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional Telegram chat ID linked via @PM_Mentis_bot for parent notifications."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "district",
+        "school",
+        "grade",
+        "plan",
+        "role",
+        "xp",
+        "streak",
+        "bestStreak",
+        "lastSessionDate",
+        "goldenOwlEarned",
+        "mockTickets",
+        "aiExplanationsUsedToday",
+        "aiUsageDate",
+        "totalAnswered",
+        "totalCorrect",
+        "wrongQuestionIds",
+        "completedQuestionIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public, PII-free gamification standing for district and republic rankings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "district": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "school": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["3-sinf", "4-sinf"]
+        },
+        "xp": {
+          "type": "integer"
+        },
+        "streak": {
+          "type": "integer"
+        },
+        "goldenOwlEarned": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "district",
+        "school",
+        "grade",
+        "xp",
+        "streak",
+        "goldenOwlEarned",
+        "updatedAt"
+      ]
+    },
+    "SessionRecord": {
+      "title": "SessionRecord",
+      "description": "Completed 15-minute daily learning session log.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject": {
+          "type": "string",
+          "enum": ["matematika", "mantiq", "ingliz_tili", "aralash"]
+        },
+        "correctCount": {
+          "type": "integer"
+        },
+        "totalCount": {
+          "type": "integer"
+        },
+        "xpEarned": {
+          "type": "integer"
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "subject",
+        "correctCount",
+        "totalCount",
+        "xpEarned",
+        "durationSeconds",
+        "dateKey",
+        "createdAt"
+      ]
+    },
+    "QuestionAttempt": {
+      "title": "QuestionAttempt",
+      "description": "Individual question answer record used for spaced repetition and teacher error-rate analytics.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subject": {
+          "type": "string",
+          "enum": ["matematika", "mantiq", "ingliz_tili"]
+        },
+        "isCorrect": {
+          "type": "boolean"
+        },
+        "selectedIndex": {
+          "type": "integer"
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Time spent on the question in seconds (0-3600)."
+        },
+        "irtLevel": {
+          "type": "string",
+          "enum": ["A", "B", "C"],
+          "description": "IRT difficulty tier of the question."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "questionId",
+        "subject",
+        "isCorrect",
+        "selectedIndex",
+        "createdAt"
+      ]
+    },
+    "QuestionReport": {
+      "title": "QuestionReport",
+      "description": "QA bug report submitted by students or teachers when a question has an error or unclear wording.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionPrompt": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 600
+        },
+        "subject": {
+          "type": "string",
+          "enum": ["matematika", "mantiq", "ingliz_tili"]
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["wrong_answer", "typo", "unclear", "duplicate", "other"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "reporterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved", "dismissed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "questionId",
+        "questionPrompt",
+        "subject",
+        "reason",
+        "note",
+        "reporterUid",
+        "reporterName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Trusted allowlist document granting Teacher Admin privileges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "SystemMetadata": {
+      "title": "SystemMetadata",
+      "description": "Publicly readable cache-versioning metadata and live activity toggle for Firestore read quota optimization.",
+      "type": "object",
+      "properties": {
+        "questionsVersion": {
+          "type": "integer",
+          "description": "Monotonically increasing integer bumped on every question bank mutation."
+        },
+        "liveActivityEnabled": {
+          "type": "boolean",
+          "description": "Admin toggle controlling whether the real-time LiveActivityPopup is shown."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["questionsVersion", "updatedAt"]
+    },
+    "PublicActivity": {
+      "title": "PublicActivity",
+      "description": "PII-free public student achievement entry (first name only) powering real LiveActivityPopup notifications.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "grade": {
+          "type": "string",
+          "enum": ["3-sinf", "4-sinf"]
+        },
+        "subject": {
+          "type": "string",
+          "enum": ["matematika", "mantiq", "ingliz_tili", "aralash"]
+        },
+        "correctCount": {
+          "type": "integer"
+        },
+        "totalCount": {
+          "type": "integer"
+        },
+        "streak": {
+          "type": "integer"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "firstName",
+        "grade",
+        "subject",
+        "correctCount",
+        "totalCount",
+        "streak",
+        "dateKey",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Publicly readable published curriculum question bank managed by Teacher Admins."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles with email PII isolated to owner and admins."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "PII-free public standings for school, district, and national rankings."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/SessionRecord" },
+      "description": "Student 15-minute daily session logs readable by owner and admins."
+    },
+    "/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuestionAttempt" },
+      "description": "Individual question attempt logs for spaced repetition, timing analysis, and error analytics."
+    },
+    "/questionReports/{reportId}": {
+      "schema": { "$ref": "#/entities/QuestionReport" },
+      "description": "QA bug reports submitted by verified users and triaged by Teacher Admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Server/admin managed list of Teacher Admin UIDs."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemMetadata" },
+      "description": "Public cache version sentinel and live activity toggle document (system/metadata) writable only by Teacher Admins."
+    },
+    "/publicActivities/{activityId}": {
+      "schema": { "$ref": "#/entities/PublicActivity" },
+      "description": "PII-free public student session achievements (first name only) for real live activity popups."
+    }
+  }
+}

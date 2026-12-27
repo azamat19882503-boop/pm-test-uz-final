@@ -1,0 +1,128 @@
+import { useEffect, useState } from 'react';
+import { CheckCircle2, X } from 'lucide-react';
+import type { SubPlan, TelegramSubscriberItem } from '../types';
+import { isValidSafeDataUrl } from '../../../lib/visualSanitizer.ts';
+import { formatDateTime, PLAN_LABELS, planActivateLabel } from './subscriptionHelpers.ts';
+
+interface SubscriptionReceiptModalProps {
+  subscriber: TelegramSubscriberItem;
+  busy: boolean;
+  onClose: () => void;
+  onReject: (sub: TelegramSubscriberItem) => Promise<void>;
+  onActivate: (sub: TelegramSubscriberItem, plan: SubPlan) => Promise<void>;
+}
+
+export function SubscriptionReceiptModal({
+  subscriber,
+  busy,
+  onClose,
+  onReject,
+  onActivate,
+}: SubscriptionReceiptModalProps) {
+  const [modalPlan, setModalPlan] = useState<SubPlan>(subscriber.plan);
+
+  useEffect(() => {
+    setModalPlan(subscriber.plan);
+  }, [subscriber]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#0F1E3A]/55 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-[#DCE6F5] p-5 sm:p-6 shadow-xl space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h4 className="text-[16px] font-bold text-[#0F1E3A]">Obuna cheki va tasdiqlash</h4>
+            <p className="text-[12px] text-[#64748B]">
+              {subscriber.source === 'web' ? 'Sayt orqali yuklangan' : 'Telegram bot orqali kelgan'} · {formatDateTime(subscriber.updatedAt)}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Yopish"
+            className="h-8 w-8 rounded-lg border border-[#D4E0F0] flex items-center justify-center cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {isValidSafeDataUrl(subscriber.receiptImageDataUrl, 220_000) ? (
+          <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-2 flex items-center justify-center">
+            <img
+              src={subscriber.receiptImageDataUrl}
+              alt="Yuklangan to‘lov cheki skrinshoti"
+              className="max-h-[340px] w-auto max-w-full rounded-lg object-contain bg-white"
+            />
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFD] p-4 text-center text-[12.5px] text-[#64748B]">
+            Skrinshot rasmi saytga yuklanmagan.
+            {subscriber.receiptFileId && (
+              <div className="mt-1.5 text-[11px] font-mono break-all text-[#475569]">
+                Telegram File ID: {subscriber.receiptFileId}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="rounded-xl bg-[#F6F9FD] border border-[#E2EAF5] p-3.5 space-y-1.5 text-[13px] text-[#334155]">
+          <div><strong>Foydalanuvchi:</strong> {subscriber.fullName}</div>
+          <div><strong>ID:</strong> {subscriber.telegramId} {subscriber.username ? `· @${subscriber.username}` : ''}</div>
+          {subscriber.contact && <div><strong>Aloqa:</strong> {subscriber.contact}</div>}
+          <div><strong>So‘ralgan tarif:</strong> {PLAN_LABELS[subscriber.plan]}</div>
+          {subscriber.receiptNote && <div><strong>Izoh:</strong> {subscriber.receiptNote}</div>}
+        </div>
+
+        <label className="block text-[12px] font-semibold text-[#475569]">
+          Faollashtiriladigan muddat (avtomatik belgilanadi):
+          <select
+            value={modalPlan}
+            onChange={(e) => setModalPlan(e.target.value as SubPlan)}
+            className="mt-1 w-full h-10 px-3 rounded-xl border border-[#CBD5E1] bg-white text-[13px] font-semibold text-[#0F1E3A]"
+          >
+            {(['30d', '90d', '180d', '365d', '1d', 'unlimited'] as SubPlan[]).map((k) => (
+              <option key={k} value={k}>
+                {PLAN_LABELS[k]}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="flex flex-wrap justify-end gap-2 pt-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onReject(subscriber)}
+            className="px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] text-[12.5px] font-semibold cursor-pointer disabled:opacity-60"
+          >
+            Rad etish
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onActivate(subscriber, modalPlan)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-60"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            {planActivateLabel(modalPlan)}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

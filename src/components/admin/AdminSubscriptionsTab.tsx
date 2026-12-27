@@ -1,0 +1,472 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, Lock, RefreshCw, Search, ShieldCheck, Unlock } from 'lucide-react';
+import type { BotDisplayConfig, PendingApprovalItem, SubPlan, SubStatus, TelegramSubscriberItem } from './types';
+import { ADMIN_PAGE_SIZE, AdminPagination } from './AdminPagination.tsx';
+import { PLAN_DAYS_MAP } from './subscriptions/subscriptionHelpers.ts';
+import { PendingApprovalsSection } from './subscriptions/PendingApprovalsSection.tsx';
+import { SubscriptionActivateForm } from './subscriptions/SubscriptionActivateForm.tsx';
+import { SubscriptionConfigForm } from './subscriptions/SubscriptionConfigForm.tsx';
+import { SubscriptionReceiptModal } from './subscriptions/SubscriptionReceiptModal.tsx';
+import { SubscriberRow } from './subscriptions/SubscriberRow.tsx';
+
+interface AdminSubscriptionsTabProps {
+  subscribers: TelegramSubscriberItem[];
+  pendingApprovals?: PendingApprovalItem[];
+  botStatus: {
+    botConfigured: boolean;
+    subBotConfigured: boolean;
+    paymentConfigured: boolean;
+    config: BotDisplayConfig;
+  };
+  loading: boolean;
+  onRefresh: () => void;
+  onSyncSubscriptionToFirestore?: (
+    uid: string,
+    opts: {
+      isPro: boolean;
+      durationDays: 30 | 90 | 180 | 365 | 'unlimited' | 0;
+      expiresAtOverride?: number | null;
+      telegramChatId?: string;
+    },
+  ) => Promise<void>;
+}
+
+export function AdminSubscriptionsTab({
+  subscribers,
+  pendingApprovals = [],
+  botStatus,
+  loading,
+  onRefresh,
+  onSyncSubscriptionToFirestore,
+}: AdminSubscriptionsTabProps) {
+  const [statusFilter, setStatusFilter] = useState<'all' | SubStatus>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+
+  const [cfg, setCfg] = useState<BotDisplayConfig>(botStatus.config);
+  const cfgDirtyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [copiedCode, setCopiedCode] = useState('');
+  const [receiptModal, setReceiptModal] = useState<TelegramSubscriberItem | null>(null);
+
+  useEffect(() => {
+    if (!cfgDirtyRef.current) {
+      setCfg(botStatus.config);
+    }
+  }, [botStatus.config]);
+
+  const stats = useMemo(() => {
+    const active = subscribers.filter((s) => s.status === 'active').length;
+    const pending = subscribers.filter((s) => s.status === 'pending').length;
+    const expired = subscribers.filter((s) => s.status === 'expired').length;
+    const blocked = subscribers.filter((s) => s.status === 'blocked').length;
+    return { active, pending, expired, blocked };
+  }, [subscribers]);
+
+  const filteredSubscribers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return subscribers
+      .filter((s) => (statusFilter === 'all' ? true : s.status === statusFilter))
+      .filter((s) => {
+        if (!q) return true;
+        return (
+          s.fullName.toLowerCase().includes(q) ||
+          s.telegramId.toLowerCase().includes(q) ||
+          (s.username || '').toLowerCase().includes(q) ||
+          (s.contact || '').toLowerCase().includes(q) ||
+          (s.accessCode || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aPending = a.status === 'pending' ? 1 : 0;
+        const bPending = b.status === 'pending' ? 1 : 0;
+        if (aPending !== bPending) return bPending - aPending;
+        return b.updatedAt - a.updatedAt;
+      });
+  }, [searchQuery, statusFilter, subscribers]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, statusFilter]);
+
+  const safePage = Math.min(
+    page,
+    Math.max(1, Math.ceil(filteredSubscribers.length / ADMIN_PAGE_SIZE)),
+  );
+  const pageSubscribers = useMemo(() => {
+    const start = (safePage - 1) * ADMIN_PAGE_SIZE;
+    return filteredSubscribers.slice(start, start + ADMIN_PAGE_SIZE);
+  }, [filteredSubscribers, safePage]);
+
+  const callAction = async (url: string, body: Record<string, unknown>, successMsg: string) => {
+    setBusy(true);
+    setNotice('');
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotice(data?.error || 'Xatolik yuz berdi.');
+        return;
+      }
+      setNotice(successMsg);
+      onRefresh();
+    } catch {
+      setNotice('Server bilan bog‘lanishda xatolik.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleManualActivate = async (payload: {
+    telegramId: string;
+    fullName: string;
+    username: string;
+    plan: SubPlan;
+  }) => {
+    await callAction(
+      '/api/admin/subscribers/activate',
+      payload,
+      'Obuna muvaffaqiyatli faollashtirildi va kirish kodi tayyorlandi!',
+    );
+  };
+
+  const handleSaveConfig = async () => {
+    await callAction('/api/admin/telegram/config', { ...cfg }, 'Telegram obuna bot sozlamalari saqlandi.');
+    cfgDirtyRef.current = false;
+  };
+
+  const updateCfg = (patch: Partial<BotDisplayConfig>) => {
+    cfgDirtyRef.current = true;
+    setCfg((prev) => ({ ...prev, ...patch }));
+  };
+
+  const activateOneClick = (sub: TelegramSubscriberItem, targetPlan: SubPlan = sub.plan) => {
+    const days = PLAN_DAYS_MAP[targetPlan];
+    const msg =
+      days === null
+        ? `${sub.fullName} uchun cheksiz obuna faollashtirildi!`
+        : `${sub.fullName} obunasi ${days} kunga faollashtirildi!`;
+    return callAction(
+      '/api/admin/subscribers/activate',
+      {
+        telegramId: sub.telegramId,
+        fullName: sub.fullName,
+        username: sub.username,
+        plan: targetPlan,
+      },
+      msg,
+    );
+  };
+
+  const copyCode = (code: string) => {
+    navigator.clipboard?.writeText(code).catch(() => undefined);
+    setCopiedCode(code);
+    setTimeout(() => setCopiedCode(''), 1800);
+  };
+
+  const syncApprovalToFirestore = async (item: PendingApprovalItem) => {
+    if (!onSyncSubscriptionToFirestore || item.userId.startsWith('tg_')) return;
+    await onSyncSubscriptionToFirestore(item.userId, {
+      isPro: true,
+      durationDays: item.days,
+      expiresAtOverride: item.subscriptionEndDate ?? Date.now() + item.days * 86_400_000,
+      telegramChatId: item.telegramChatId,
+    });
+  };
+
+  const handleApproveRequest = async (item: PendingApprovalItem) => {
+    setBusy(true);
+    setNotice('');
+    try {
+      const res = await fetch(`/api/admin/approvals/${encodeURIComponent(item.userId)}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days: item.days }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotice(data?.error || 'Obunani tasdiqlashda xatolik yuz berdi.');
+        return;
+      }
+      const approval = data?.approval as PendingApprovalItem | undefined;
+      if (approval && onSyncSubscriptionToFirestore && !approval.userId.startsWith('tg_')) {
+        try {
+          await syncApprovalToFirestore(approval);
+          setNotice(`${item.fullName} obunasi (${item.days} kun) tasdiqlandi va Firestore bazasiga yozildi!`);
+        } catch {
+          setNotice(`${item.fullName} obunasi serverda tasdiqlandi. Firestore ga yozish uchun "Firestore ga yozish" tugmasini bosing.`);
+        }
+      } else {
+        setNotice(`${item.fullName} obunasi (${item.days} kun) tasdiqlandi va Telegram xabari yuborildi!`);
+      }
+      onRefresh();
+    } catch {
+      setNotice('Server bilan bog‘lanishda xatolik.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectRequest = async (item: PendingApprovalItem) => {
+    setBusy(true);
+    setNotice('');
+    try {
+      const res = await fetch(`/api/admin/approvals/${encodeURIComponent(item.userId)}/reject`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setNotice(data?.error || 'So‘rovni rad etishda xatolik yuz berdi.');
+        return;
+      }
+      setNotice(`${item.fullName} so‘rovi rad etildi.`);
+      onRefresh();
+    } catch {
+      setNotice('Server bilan bog‘lanishda xatolik.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleManualSyncFirestore = async (item: PendingApprovalItem) => {
+    if (!onSyncSubscriptionToFirestore) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      await syncApprovalToFirestore(item);
+      setNotice(`${item.fullName} obunasi Firestore bazasiga muvaffaqiyatli yozildi!`);
+    } catch {
+      setNotice('Firestore ga yozishda xatolik. Admin sifatida Google orqali kirganingizni tekshiring.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {notice && (
+        <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-[13px] font-semibold text-[#1E3A8A] flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} className="text-[12px] underline cursor-pointer">
+            Yopish
+          </button>
+        </div>
+      )}
+
+      {/* Top 3 KPI Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="rounded-2xl border border-[#DCE6F5] bg-white p-5 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#6C7E98]">
+              Tizim rejimi
+            </div>
+            <div className="text-[18px] font-extrabold text-[#0F1E3A] mt-1">
+              {cfg.systemClosed ? 'Yopiq (Obuna majburiy)' : 'Ochiq (Erkin kirish)'}
+            </div>
+            <p className="text-[12px] text-[#5B6B82] mt-1">
+              Obuna faqat Telegram bot orqali: {cfg.subBotUsername}
+            </p>
+          </div>
+          <div className={`h-11 w-11 rounded-xl flex items-center justify-center shrink-0 ${cfg.systemClosed ? 'bg-[#FEF3C7] text-[#D97706]' : 'bg-[#E6F7EE] text-[#15803D]'}`}>
+            {cfg.systemClosed ? <Lock className="h-5 w-5" /> : <Unlock className="h-5 w-5" />}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#DCE6F5] bg-white p-5 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#6C7E98]">
+              Faol obunachilar
+            </div>
+            <div className="text-[30px] font-extrabold text-[#15803D] tabular-nums mt-1 leading-none">
+              {stats.active}
+            </div>
+            <p className="text-[12px] text-[#5B6B82] mt-1">Telegram bot orqali tasdiqlangan</p>
+          </div>
+          <div className="h-11 w-11 rounded-xl bg-[#E6F7EE] text-[#15803D] flex items-center justify-center shrink-0">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-[#DCE6F5] bg-white p-5 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#6C7E98]">
+              Kutilayotgan cheklar
+            </div>
+            <div className="text-[30px] font-extrabold text-[#D97706] tabular-nums mt-1 leading-none">
+              {stats.pending}
+            </div>
+            <p className="text-[12px] text-[#5B6B82] mt-1">Administrator tasdig‘ini kutmoqda</p>
+          </div>
+          <div className="h-11 w-11 rounded-xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0">
+            <Clock className="h-5 w-5" />
+          </div>
+        </div>
+      </div>
+
+      {/* Activate subscriber by Telegram ID */}
+      <SubscriptionActivateForm busy={busy} onActivate={handleManualActivate} />
+
+      {/* Telegram-bot linked site subscription requests */}
+      <PendingApprovalsSection
+        approvals={pendingApprovals}
+        busy={busy}
+        onApprove={handleApproveRequest}
+        onReject={handleRejectRequest}
+        onSyncFirestore={onSyncSubscriptionToFirestore ? handleManualSyncFirestore : undefined}
+      />
+
+      {/* Subscribers & Receipts Table */}
+      <div className="rounded-2xl border border-[#DCE6F5] bg-white p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[16px] font-bold text-[#0F1E3A]">
+              Obunachilar va kelgan cheklar ({filteredSubscribers.length})
+            </h3>
+            <p className="text-[12px] text-[#5B6B82]">
+              Yangi cheklar ro‘yxatning boshida chiqadi. 1 tugma bilan 30 / 90 / 180 kunlik muddat avtomatik belgilanadi.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D4E0F0] bg-white text-[12px] font-semibold text-[#1A2B4B] cursor-pointer w-fit shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Yangilash
+          </button>
+        </div>
+
+        {/* Filters + Search */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'Barchasi', count: subscribers.length },
+                { id: 'pending', label: 'Yangi cheklar', count: stats.pending },
+                { id: 'active', label: 'Faol', count: stats.active },
+                { id: 'expired', label: 'Tugagan', count: stats.expired },
+                { id: 'blocked', label: 'Bloklangan', count: stats.blocked },
+              ] as const
+            ).map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-semibold border transition-colors cursor-pointer ${
+                    active
+                      ? tab.id === 'pending'
+                        ? 'bg-[#D97706] border-[#D97706] text-white'
+                        : 'bg-[#0F62FE] border-[#0F62FE] text-white'
+                      : 'bg-[#F8FAFD] border-[#DCE6F5] text-[#334155] hover:bg-[#EFF6FF]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-white text-[#475569]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <label className="relative block w-full lg:w-64">
+            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Ism, ID, @username, kod..."
+              className="w-full h-9 pl-8 pr-3 rounded-xl border border-[#D4E0F0] bg-[#F8FAFD] text-[12.5px] text-[#0F1E3A]"
+            />
+          </label>
+        </div>
+
+        {filteredSubscribers.length === 0 ? (
+          <div className="py-10 text-center text-[13px] text-[#6C7E98] rounded-xl border border-dashed border-[#D4E0F0]">
+            {subscribers.length === 0
+              ? 'Hozircha sayt yoki Telegram bot orqali obuna cheklari yo‘q.'
+              : 'Tanlangan filtr bo‘yicha obunachi topilmadi.'}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[920px]">
+                <thead className="bg-[#F6F9FD] border-b border-[#E2EAF5] text-[11px] font-bold text-[#5B6B82]">
+                  <tr>
+                    <th className="py-3 px-4">Foydalanuvchi / Manba</th>
+                    <th className="py-3 px-4">Tarif va Holat</th>
+                    <th className="py-3 px-4">Chek</th>
+                    <th className="py-3 px-4">Kirish kodi / Muddat</th>
+                    <th className="py-3 px-4 text-right">Amallar</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF3FA] text-[13px]">
+                  {pageSubscribers.map((sub) => (
+                    <SubscriberRow
+                      key={sub.telegramId}
+                      sub={sub}
+                      busy={busy}
+                      copiedCode={copiedCode}
+                      onCopyCode={copyCode}
+                      onOpenReceipt={setReceiptModal}
+                      onActivate={(item, targetPlan) => void activateOneClick(item, targetPlan)}
+                      onAction={(url, body, msg) => void callAction(url, body, msg)}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <AdminPagination
+              page={safePage}
+              totalItems={filteredSubscribers.length}
+              onPageChange={setPage}
+              itemLabel="ta obunachi"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Non-Secret Telegram Subscription Bot Settings */}
+      <SubscriptionConfigForm
+        cfg={cfg}
+        busy={busy}
+        onUpdate={updateCfg}
+        onSave={handleSaveConfig}
+      />
+
+      {/* Receipt preview modal */}
+      {receiptModal && (
+        <SubscriptionReceiptModal
+          subscriber={receiptModal}
+          busy={busy}
+          onClose={() => setReceiptModal(null)}
+          onReject={async (sub) => {
+            await callAction(
+              `/api/admin/subscribers/${sub.telegramId}/reject`,
+              {},
+              'Chek rad etildi.',
+            );
+            setReceiptModal(null);
+          }}
+          onActivate={async (sub, targetPlan) => {
+            await activateOneClick(sub, targetPlan);
+            setReceiptModal(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}

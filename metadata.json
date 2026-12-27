@@ -1,0 +1,8 @@
+{
+  "name": "Remix pm-test.uz",
+  "description": "Imported from GitHub: azamat19882503-boop/pm-test",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
