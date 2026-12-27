@@ -1938,14 +1938,7 @@ export function registerTelegramBotRoutes(app: Express): void {
 
   // Primary Telegram Webhook endpoint (mirrors Vercel serverless api/telegram-webhook.ts)
   app.get('/api/telegram-webhook', (_req: Request, res: Response) => {
-    const configured = Boolean(
-      (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim(),
-    );
-    return res.json({
-      ok: true,
-      endpoint: '/api/telegram-webhook',
-      configured,
-    });
+    return res.status(200).json({ ok: true, status: 'Telegram webhook is working!' });
   });
   app.post('/api/telegram-webhook', handleExpressSubWebhook);
 
