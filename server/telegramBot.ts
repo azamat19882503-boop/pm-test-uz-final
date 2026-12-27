@@ -3,6 +3,7 @@ import type { Express, Request, Response } from 'express';
 import {
   callTelegramApi,
   createRateLimiter,
+  flushPersistAdminState,
   generateAccessCode,
   getAdminIdList,
   getPaymentCardNumber,
@@ -426,6 +427,7 @@ export async function activateApprovedSubscription(
       receiptNote: updated.receiptNote || 'Tasdiqlandi',
       receiptFileId: updated.receiptFileId || existingSub?.receiptFileId,
       source: 'telegram',
+      contact: existingSub?.contact,
       siteUserId: userId,
       discountEligible: false,
     };
@@ -622,6 +624,7 @@ async function handleReceiptPhotoMessage(
     receiptNote: sanitizeString(msg.caption, 200) || 'To‘lov cheki yuborildi (tekshiruv kutilmoqda)',
     receiptFileId: fileId,
     source: 'telegram',
+    contact: existing?.contact,
     siteUserId: linkedUserId || undefined,
     discountEligible: false,
   };
@@ -696,6 +699,277 @@ async function handleReceiptPhotoMessage(
     }
   }
   return true;
+}
+
+export function verifyTelegramWebhookSecret(headerValue: unknown): boolean {
+  const expected = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  if (!expected) return true;
+  const received =
+    typeof headerValue === 'string'
+      ? headerValue.trim()
+      : Array.isArray(headerValue) && typeof headerValue[0] === 'string'
+        ? headerValue[0].trim()
+        : '';
+  if (!received) return false;
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const receivedBuf = Buffer.from(received, 'utf8');
+  if (expectedBuf.length !== receivedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, receivedBuf);
+}
+
+export interface TelegramUpdateLike {
+  callback_query?: {
+    id?: string;
+    from?: { id?: number | string; first_name?: string; last_name?: string; username?: string };
+    data?: string;
+    message?: { chat?: { id?: number | string }; message_id?: number };
+  };
+  message?: {
+    from?: { id?: number | string; first_name?: string; last_name?: string; username?: string };
+    chat?: { id?: number | string };
+    text?: string;
+    caption?: string;
+    contact?: { phone_number?: string; user_id?: number | string };
+    photo?: Array<{ file_id?: string }>;
+  };
+}
+
+/**
+ * Processes a single Telegram Update payload for the PM-Ustoz subscription bot.
+ * Shared between the Express server (`/api/telegram-webhook` & `/api/telegram/sub-webhook`)
+ * and the Vercel serverless function (`api/telegram-webhook.ts`).
+ */
+export async function handleTelegramSubWebhookUpdate(
+  rawUpdate: unknown,
+  opts?: { webAppUrl?: string; botToken?: string },
+): Promise<void> {
+  if (!rawUpdate || typeof rawUpdate !== 'object' || Array.isArray(rawUpdate)) return;
+  const update = rawUpdate as TelegramUpdateLike;
+  const subToken = (
+    opts?.botToken ||
+    process.env.TELEGRAM_SUB_BOT_TOKEN ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    ''
+  ).trim();
+  const webAppUrl = (opts?.webAppUrl || '').trim();
+  const state = loadAdminState();
+
+  try {
+    const cb = update.callback_query;
+    if (cb && cb.id && cb.from?.id && cb.data) {
+      const approvalHandled = await handleApprovalCallbackQuery(
+        {
+          id: String(cb.id),
+          from: cb.from,
+          data: cb.data,
+          message: cb.message,
+        },
+        subToken,
+        state,
+      );
+      if (approvalHandled) return;
+
+      const tgId = String(cb.from.id).replace(/[^\d]/g, '');
+      if (!/^\d{5,20}$/.test(tgId)) return;
+      const fullName =
+        sanitizeString([cb.from.first_name, cb.from.last_name].filter(Boolean).join(' '), 80) ||
+        `Foydalanuvchi ${tgId.slice(-4)}`;
+      const username = sanitizeString(cb.from.username || '', 40)
+        .replace(/^@+/, '')
+        .replace(/[^A-Za-z0-9_]/g, '');
+
+      if (cb.data === 'show_plans') {
+        if (subToken) {
+          await sendSubTariffMenu(subToken, tgId, 'Obuna tarifini tanlang:');
+          await callTelegramApi(subToken, 'answerCallbackQuery', {
+            callback_query_id: String(cb.id),
+          }).catch(() => undefined);
+        }
+        return;
+      }
+
+      const planMatch = String(cb.data).match(/^plan:(1d|30d|90d|180d|365d)$/);
+      if (planMatch) {
+        const plan = planMatch[1] as SubPlan;
+        const planLabel =
+          plan === '30d' || plan === '90d' || plan === '180d' || plan === '365d'
+            ? PLAN_LABELS_UZ[plan]
+            : plan === '1d'
+              ? '1 kunlik (1 kun)'
+              : plan;
+        const now = Date.now();
+        state.subscribers[tgId] = {
+          telegramId: tgId,
+          fullName,
+          username,
+          plan,
+          status: state.subscribers[tgId]?.status === 'active' ? 'active' : 'pending',
+          amountUzs: PLAN_PRICES[plan],
+          createdAt: state.subscribers[tgId]?.createdAt || now,
+          updatedAt: now,
+          expiresAt: state.subscribers[tgId]?.expiresAt ?? null,
+          accessCode: state.subscribers[tgId]?.accessCode || '',
+          deviceLabel: state.subscribers[tgId]?.deviceLabel || '',
+          receiptNote: `${planLabel} tanlandi, chek kutilmoqda`,
+          contact: state.subscribers[tgId]?.contact,
+          siteUserId: state.subscribers[tgId]?.siteUserId,
+          discountEligible: true,
+        };
+        schedulePersistAdminState();
+        if (subToken) {
+          const cardNumber = getPaymentCardNumber(state);
+          const cardHolder = sanitizeString(state.botConfig.cardHolder || '', 80);
+          const cardLine = cardNumber
+            ? `💳 Karta raqami: ${cardNumber}${cardHolder ? `\nKarta egasi: ${cardHolder}` : ''}`
+            : '💳 Karta raqamini administrator bilan bog‘lanib oling.';
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: [
+              `📦 Tanlangan tarif: ${planLabel}`,
+              `💰 To‘lov summasi: ${formatAmountUzs(PLAN_PRICES[plan])}`,
+              cardLine,
+              '',
+              'To‘lovni amalga oshirgach, chek rasmini (skrinshotini) shu yerga yuboring.',
+            ].join('\n'),
+            reply_markup: {
+              inline_keyboard: [[{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }]],
+            },
+          }).catch(() => undefined);
+          await callTelegramApi(subToken, 'answerCallbackQuery', {
+            callback_query_id: String(cb.id),
+          }).catch(() => undefined);
+        }
+      }
+      return;
+    }
+
+    const msg = update.message;
+    if (!msg || !msg.from?.id) return;
+    const tgId = String(msg.from.id).replace(/[^\d]/g, '');
+    if (!/^\d{5,20}$/.test(tgId)) return;
+    const fullName =
+      sanitizeString([msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), 80) ||
+      `Foydalanuvchi ${tgId.slice(-4)}`;
+    const username = sanitizeString(msg.from.username || '', 40)
+      .replace(/^@+/, '')
+      .replace(/[^A-Za-z0-9_]/g, '');
+    const now = Date.now();
+
+    if (msg.contact && msg.contact.phone_number) {
+      if (msg.contact.user_id && String(msg.contact.user_id) !== tgId) {
+        if (subToken) {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: 'Iltimos, quyidagi tugma orqali o‘zingizning kontaktingizni ulashing.',
+            reply_markup: {
+              keyboard: [[{ text: '📞 Kontaktimni ulashish', request_contact: true }]],
+              resize_keyboard: true,
+              one_time_keyboard: true,
+            },
+          }).catch(() => undefined);
+        }
+        return;
+      }
+      const phone = sanitizeString(String(msg.contact.phone_number).replace(/[^\d+\s-]/g, ''), 24);
+      const existing = state.subscribers[tgId];
+      state.subscribers[tgId] = {
+        telegramId: tgId,
+        fullName,
+        username,
+        plan: existing?.plan || '30d',
+        status: existing?.status === 'active' ? 'active' : existing?.status || 'pending',
+        amountUzs: existing?.amountUzs || PLAN_PRICES['30d'],
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+        expiresAt: existing?.expiresAt ?? null,
+        accessCode: existing?.accessCode || '',
+        deviceLabel: existing?.deviceLabel || '',
+        receiptNote: existing?.receiptNote || 'Kontakt ulashildi',
+        receiptFileId: existing?.receiptFileId,
+        receiptImageDataUrl: existing?.receiptImageDataUrl,
+        source: existing?.source || 'telegram',
+        contact: phone,
+        siteUserId: existing?.siteUserId,
+        discountEligible: existing?.discountEligible ?? true,
+      };
+      schedulePersistAdminState();
+
+      if (subToken) {
+        await callTelegramApi(subToken, 'sendMessage', {
+          chat_id: tgId,
+          text: `Rahmat, ${fullName}! Kontaktingiz qabul qilindi.`,
+          reply_markup: { remove_keyboard: true },
+        }).catch(() => undefined);
+        await sendSubTariffMenu(subToken, tgId, 'Quyidagi obuna tariflaridan birini tanlang:');
+      }
+      return;
+    }
+
+    const rawStartText = typeof msg.text === 'string' ? msg.text.trim() : '';
+    if (rawStartText.startsWith('/start')) {
+      const subHandled = await handleSubStartDeepLink(rawStartText, msg.from, subToken, state);
+      if (subHandled) return;
+      const loginApproved = approvePendingTelegramLogin(rawStartText, msg.from);
+
+      if (!state.subscribers[tgId]) {
+        state.subscribers[tgId] = {
+          telegramId: tgId,
+          fullName,
+          username,
+          plan: '30d',
+          status: 'pending',
+          amountUzs: PLAN_PRICES['30d'],
+          createdAt: now,
+          updatedAt: now,
+          expiresAt: null,
+          accessCode: '',
+          deviceLabel: '',
+          receiptNote: 'Botga start bosildi',
+          discountEligible: true,
+        };
+        schedulePersistAdminState();
+      }
+      if (subToken) {
+        if (loginApproved && webAppUrl) {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz yoki quyidagi tugma orqali PM-Ustoz ilovasini shu yerning o‘zida ochishingiz mumkin!`,
+            reply_markup: {
+              inline_keyboard: [[{ text: 'PM-Ustoz saytini ochish', web_app: { url: webAppUrl } }]],
+            },
+          }).catch(() => undefined);
+        }
+
+        if (state.subscribers[tgId]?.contact) {
+          await sendSubTariffMenu(
+            subToken,
+            tgId,
+            loginApproved
+              ? 'Obuna tariflaridan birini tanlang:'
+              : `Assalomu alaykum, ${fullName}!\nQuyidagi obuna tariflaridan birini tanlang:`,
+          );
+        } else {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: `Assalomu alaykum, ${fullName}!\nPM-Ustoz obuna tariflarini ko‘rish uchun avval kontaktingizni ulashing:`,
+            reply_markup: {
+              keyboard: [[{ text: '📞 Kontaktimni ulashish', request_contact: true }]],
+              resize_keyboard: true,
+              one_time_keyboard: true,
+            },
+          }).catch(() => undefined);
+        }
+      }
+      return;
+    }
+
+    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+      await handleReceiptPhotoMessage(msg, subToken, state);
+    }
+  } finally {
+    // Flush synchronously so serverless functions (Vercel) persist changes before freezing
+    flushPersistAdminState();
+  }
 }
 
 function parseActivityTimestampMs(lastActiveDate: unknown, lastSessionDate: unknown): number {
@@ -1507,9 +1781,13 @@ export function registerTelegramBotRoutes(app: Express): void {
     const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim();
     const results: Record<string, { ok: boolean; message: string }> = {};
 
+    const webhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+    const secretPayload = webhookSecret ? { secret_token: webhookSecret } : {};
+
     if (adminToken) {
       const r = await callTelegramApi(adminToken, 'setWebhook', {
         url: `${origin}/api/telegram/admin-webhook`,
+        ...secretPayload,
       }).catch(() => ({ ok: false, status: 500, description: 'Tarmoq xatosi' }));
       if (r.ok) {
         await callTelegramApi(adminToken, 'setChatMenuButton', {
@@ -1530,7 +1808,8 @@ export function registerTelegramBotRoutes(app: Express): void {
 
     if (subToken) {
       const r = await callTelegramApi(subToken, 'setWebhook', {
-        url: `${origin}/api/telegram/sub-webhook`,
+        url: `${origin}/api/telegram-webhook`,
+        ...secretPayload,
       }).catch(() => ({ ok: false, status: 500, description: 'Tarmoq xatosi' }));
       if (r.ok) {
         await callTelegramApi(subToken, 'setChatMenuButton', {
@@ -1554,11 +1833,15 @@ export function registerTelegramBotRoutes(app: Express): void {
 
   // Telegram Admin Bot Webhook (forwarded quizzes / text -> drafts inbox + sub approvals)
   app.post('/api/telegram/admin-webhook', async (req: Request, res: Response) => {
+    if (!verifyTelegramWebhookSecret(req.headers['x-telegram-bot-api-secret-token'])) {
+      return res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
+    }
     const adminToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const state = loadAdminState();
     const cb = req.body?.callback_query;
     if (cb && cb.from?.id && cb.data) {
       await handleApprovalCallbackQuery(cb, adminToken, state);
+      flushPersistAdminState();
       return res.json({ ok: true });
     }
     const msg = req.body?.message;
@@ -1638,207 +1921,34 @@ export function registerTelegramBotRoutes(app: Express): void {
     return res.json({ ok: true });
   });
 
-  // Telegram Subscription Bot Webhook (Telegram-ONLY subscriptions flow)
-  app.post('/api/telegram/sub-webhook', async (req: Request, res: Response) => {
-    const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
-    const state = loadAdminState();
-    const cb = req.body?.callback_query;
-    if (cb && cb.from?.id && cb.data) {
-      const approvalHandled = await handleApprovalCallbackQuery(cb, subToken, state);
-      if (approvalHandled) {
-        return res.json({ ok: true });
-      }
-      const tgId = String(cb.from.id);
-      const fullName =
-        sanitizeString([cb.from.first_name, cb.from.last_name].filter(Boolean).join(' '), 80) ||
-        `Foydalanuvchi ${tgId.slice(-4)}`;
-      const username = sanitizeString(cb.from.username || '', 40);
-      if (cb.data === 'show_plans') {
-        if (subToken) {
-          await sendSubTariffMenu(subToken, tgId, 'Obuna tarifini tanlang:');
-          await callTelegramApi(subToken, 'answerCallbackQuery', {
-            callback_query_id: cb.id,
-          }).catch(() => undefined);
-        }
-        return res.json({ ok: true });
-      }
-      const planMatch = String(cb.data).match(/^plan:(1d|30d|90d|180d|365d)$/);
-      if (planMatch) {
-        const plan = planMatch[1] as SubPlan;
-        const planLabel =
-          plan === '30d' || plan === '90d' || plan === '180d' || plan === '365d'
-            ? PLAN_LABELS_UZ[plan]
-            : plan === '1d'
-              ? '1 kunlik (1 kun)'
-              : plan;
-        const now = Date.now();
-        state.subscribers[tgId] = {
-          telegramId: tgId,
-          fullName,
-          username,
-          plan,
-          status: state.subscribers[tgId]?.status === 'active' ? 'active' : 'pending',
-          amountUzs: PLAN_PRICES[plan],
-          createdAt: state.subscribers[tgId]?.createdAt || now,
-          updatedAt: now,
-          expiresAt: state.subscribers[tgId]?.expiresAt ?? null,
-          accessCode: state.subscribers[tgId]?.accessCode || '',
-          deviceLabel: state.subscribers[tgId]?.deviceLabel || '',
-          receiptNote: `${planLabel} tanlandi, chek kutilmoqda`,
-          contact: state.subscribers[tgId]?.contact,
-          siteUserId: state.subscribers[tgId]?.siteUserId,
-          discountEligible: true,
-        };
-        schedulePersistAdminState();
-        if (subToken) {
-          const cardNumber = getPaymentCardNumber(state);
-          const cardHolder = sanitizeString(state.botConfig.cardHolder || '', 80);
-          const cardLine = cardNumber
-            ? `💳 Karta raqami: ${cardNumber}${cardHolder ? `\nKarta egasi: ${cardHolder}` : ''}`
-            : '💳 Karta raqamini administrator bilan bog‘lanib oling.';
-          await callTelegramApi(subToken, 'sendMessage', {
-            chat_id: tgId,
-            text: [
-              `📦 Tanlangan tarif: ${planLabel}`,
-              `💰 To‘lov summasi: ${formatAmountUzs(PLAN_PRICES[plan])}`,
-              cardLine,
-              '',
-              'To‘lovni amalga oshirgach, chek rasmini (skrinshotini) shu yerga yuboring.',
-            ].join('\n'),
-            reply_markup: {
-              inline_keyboard: [[{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }]],
-            },
-          }).catch(() => undefined);
-          await callTelegramApi(subToken, 'answerCallbackQuery', {
-            callback_query_id: cb.id,
-          }).catch(() => undefined);
-        }
-      }
+  const handleExpressSubWebhook = async (req: Request, res: Response) => {
+    if (!verifyTelegramWebhookSecret(req.headers['x-telegram-bot-api-secret-token'])) {
+      return res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
+    }
+    try {
+      await handleTelegramSubWebhookUpdate(req.body, {
+        webAppUrl: resolvePublicOrigin(req),
+      });
       return res.json({ ok: true });
+    } catch (err) {
+      console.error('Telegram webhook processing error:', err);
+      return res.status(500).json({ ok: false, error: 'Webhook processing error.' });
     }
+  };
 
-    const msg = req.body?.message;
-    if (!msg || !msg.from?.id) return res.json({ ok: true });
-    const tgId = String(msg.from.id);
-    const fullName =
-      sanitizeString([msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), 80) ||
-      `Foydalanuvchi ${tgId.slice(-4)}`;
-    const username = sanitizeString(msg.from.username || '', 40);
-    const now = Date.now();
-
-    if (msg.contact && msg.contact.phone_number) {
-      if (msg.contact.user_id && String(msg.contact.user_id) !== tgId) {
-        if (subToken) {
-          await callTelegramApi(subToken, 'sendMessage', {
-            chat_id: tgId,
-            text: 'Iltimos, quyidagi tugma orqali o‘zingizning kontaktingizni ulashing.',
-            reply_markup: {
-              keyboard: [[{ text: '📞 Kontaktimni ulashish', request_contact: true }]],
-              resize_keyboard: true,
-              one_time_keyboard: true,
-            },
-          }).catch(() => undefined);
-        }
-        return res.json({ ok: true });
-      }
-      const phone = sanitizeString(String(msg.contact.phone_number).replace(/[^\d+\s-]/g, ''), 24);
-      const existing = state.subscribers[tgId];
-      state.subscribers[tgId] = {
-        telegramId: tgId,
-        fullName,
-        username,
-        plan: existing?.plan || '30d',
-        status: existing?.status === 'active' ? 'active' : existing?.status || 'pending',
-        amountUzs: existing?.amountUzs || PLAN_PRICES['30d'],
-        createdAt: existing?.createdAt || now,
-        updatedAt: now,
-        expiresAt: existing?.expiresAt ?? null,
-        accessCode: existing?.accessCode || '',
-        deviceLabel: existing?.deviceLabel || '',
-        receiptNote: existing?.receiptNote || 'Kontakt ulashildi',
-        receiptFileId: existing?.receiptFileId,
-        receiptImageDataUrl: existing?.receiptImageDataUrl,
-        source: existing?.source || 'telegram',
-        contact: phone,
-        siteUserId: existing?.siteUserId,
-        discountEligible: existing?.discountEligible ?? true,
-      };
-      schedulePersistAdminState();
-
-      if (subToken) {
-        await callTelegramApi(subToken, 'sendMessage', {
-          chat_id: tgId,
-          text: `Rahmat, ${fullName}! Kontaktingiz qabul qilindi.`,
-          reply_markup: { remove_keyboard: true },
-        }).catch(() => undefined);
-        await sendSubTariffMenu(subToken, tgId, 'Quyidagi obuna tariflaridan birini tanlang:');
-      }
-      return res.json({ ok: true });
-    }
-
-    const rawStartText = typeof msg.text === 'string' ? msg.text.trim() : '';
-    if (rawStartText.startsWith('/start')) {
-      const subHandled = await handleSubStartDeepLink(rawStartText, msg.from, subToken, state);
-      if (subHandled) return res.json({ ok: true });
-      const loginApproved = approvePendingTelegramLogin(rawStartText, msg.from);
-      const webAppUrl = resolvePublicOrigin(req);
-
-      if (!state.subscribers[tgId]) {
-        state.subscribers[tgId] = {
-          telegramId: tgId,
-          fullName,
-          username,
-          plan: '30d',
-          status: 'pending',
-          amountUzs: PLAN_PRICES['30d'],
-          createdAt: now,
-          updatedAt: now,
-          expiresAt: null,
-          accessCode: '',
-          deviceLabel: '',
-          receiptNote: 'Botga start bosildi',
-          discountEligible: true,
-        };
-        schedulePersistAdminState();
-      }
-      if (subToken) {
-        if (loginApproved && webAppUrl) {
-          await callTelegramApi(subToken, 'sendMessage', {
-            chat_id: tgId,
-            text: `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz yoki quyidagi tugma orqali PM-Ustoz ilovasini shu yerning o‘zida ochishingiz mumkin!`,
-            reply_markup: {
-              inline_keyboard: [[{ text: 'PM-Ustoz saytini ochish', web_app: { url: webAppUrl } }]],
-            },
-          }).catch(() => undefined);
-        }
-
-        if (state.subscribers[tgId]?.contact) {
-          await sendSubTariffMenu(
-            subToken,
-            tgId,
-            loginApproved
-              ? 'Obuna tariflaridan birini tanlang:'
-              : `Assalomu alaykum, ${fullName}!\nQuyidagi obuna tariflaridan birini tanlang:`,
-          );
-        } else {
-          await callTelegramApi(subToken, 'sendMessage', {
-            chat_id: tgId,
-            text: `Assalomu alaykum, ${fullName}!\nPM-Ustoz obuna tariflarini ko‘rish uchun avval kontaktingizni ulashing:`,
-            reply_markup: {
-              keyboard: [[{ text: '📞 Kontaktimni ulashish', request_contact: true }]],
-              resize_keyboard: true,
-              one_time_keyboard: true,
-            },
-          }).catch(() => undefined);
-        }
-      }
-      return res.json({ ok: true });
-    }
-
-    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
-      await handleReceiptPhotoMessage(msg, subToken, state);
-    }
-
-    return res.json({ ok: true });
+  // Primary Telegram Webhook endpoint (mirrors Vercel serverless api/telegram-webhook.ts)
+  app.get('/api/telegram-webhook', (_req: Request, res: Response) => {
+    const configured = Boolean(
+      (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+    );
+    return res.json({
+      ok: true,
+      endpoint: '/api/telegram-webhook',
+      configured,
+    });
   });
+  app.post('/api/telegram-webhook', handleExpressSubWebhook);
+
+  // Backwards-compatible alias for earlier webhook URL
+  app.post('/api/telegram/sub-webhook', handleExpressSubWebhook);
 }

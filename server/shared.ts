@@ -283,18 +283,25 @@ export function loadAdminState(): AdminOperationalState {
   return cachedAdminState;
 }
 
+export function flushPersistAdminState(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!cachedAdminState) return;
+  try {
+    const tmpPath = `${ADMIN_STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(cachedAdminState), 'utf8');
+    fs.renameSync(tmpPath, ADMIN_STATE_FILE);
+  } catch (err) {
+    console.warn('Could not persist admin operational state:', err);
+  }
+}
+
 export function schedulePersistAdminState(): void {
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
-    persistTimer = null;
-    if (!cachedAdminState) return;
-    try {
-      const tmpPath = `${ADMIN_STATE_FILE}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(cachedAdminState), 'utf8');
-      fs.renameSync(tmpPath, ADMIN_STATE_FILE);
-    } catch (err) {
-      console.warn('Could not persist admin operational state:', err);
-    }
+    flushPersistAdminState();
   }, 400);
 }
 
@@ -394,17 +401,30 @@ export async function callTelegramApi(
   };
 }
 
-export function resolvePublicOrigin(req: Request): string {
+export function resolveOriginFromHeaders(
+  headers: Record<string, string | string[] | undefined>,
+): string {
   const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (envUrl.startsWith('https://')) return envUrl;
-  const host =
-    typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0].trim()
-      : req.get('host') || '';
+  const vercelUrl = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  const fwdHostRaw = headers['x-forwarded-host'];
+  const hostRaw = headers.host;
+  const fwdHost = Array.isArray(fwdHostRaw) ? fwdHostRaw[0] : fwdHostRaw;
+  const hostHeader = Array.isArray(hostRaw) ? hostRaw[0] : hostRaw;
+  const host = (typeof fwdHost === 'string' ? fwdHost.split(',')[0].trim() : '') ||
+    (typeof hostHeader === 'string' ? hostHeader.trim() : '') ||
+    vercelUrl;
   if (host && !host.includes('localhost') && !host.includes('127.0.0.1')) {
     return `https://${host}`;
   }
   return '';
+}
+
+export function resolvePublicOrigin(req: Request): string {
+  return resolveOriginFromHeaders(req.headers);
 }
 
 export function syncExpiredSubscribers(state: AdminOperationalState): void {
