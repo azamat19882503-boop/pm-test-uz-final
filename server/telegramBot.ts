@@ -6,6 +6,7 @@ import {
   flushPersistAdminState,
   generateAccessCode,
   getAdminIdList,
+  getPaymentCardHolder,
   getPaymentCardNumber,
   isValidSafeId,
   loadAdminState,
@@ -205,10 +206,49 @@ const PLAN_LABELS_UZ: Record<PaidPlanId, string> = {
 };
 
 const SUB_TARIFF_BUTTONS: Array<Array<{ text: string; callback_data: string }>> = [
-  [{ text: '1 oylik obuna', callback_data: 'plan:30d' }],
-  [{ text: '3 oylik obuna (20% chegirma)', callback_data: 'plan:90d' }],
-  [{ text: 'Imtihongacha to‘liq paket (6 oy)', callback_data: 'plan:180d' }],
+  [{ text: '1 oylik obuna — 49 000 so‘m', callback_data: 'plan:30d' }],
+  [{ text: '3 oylik obuna (20% chegirma) — 119 000 so‘m', callback_data: 'plan:90d' }],
+  [{ text: 'Imtihongacha to‘liq paket (6 oy) — 199 000 so‘m', callback_data: 'plan:180d' }],
 ];
+
+function getSubPlanLabel(plan: SubPlan): string {
+  if (plan === '30d' || plan === '90d' || plan === '180d' || plan === '365d') {
+    return PLAN_LABELS_UZ[plan];
+  }
+  if (plan === '1d') return '1 kunlik obuna (1 kun)';
+  return 'Obuna';
+}
+
+function buildPaymentDetailsText(
+  plan: SubPlan,
+  state: AdminOperationalState,
+): string {
+  const planLabel = getSubPlanLabel(plan);
+  const cardNumber = getPaymentCardNumber(state);
+  const cardHolder = getPaymentCardHolder(state);
+  const cardLines = cardNumber
+    ? [
+        `💳 Karta raqami: ${cardNumber}`,
+        ...(cardHolder
+          ? [`👤 Karta egasi: ${cardHolder}`]
+          : ['👤 Karta egasi: administrator orqali aniqlashtiring']),
+      ]
+    : [
+        '💳 Karta raqami: hozircha sozlanmagan.',
+        ...(cardHolder ? [`👤 Karta egasi: ${cardHolder}`] : []),
+        'Iltimos, administrator bilan bog‘laning.',
+      ];
+
+  return [
+    `💳 To‘lov ma’lumotlari`,
+    '',
+    `📦 Tanlangan tarif: ${planLabel}`,
+    `💰 To‘lov summasi: ${formatAmountUzs(PLAN_PRICES[plan])}`,
+    ...cardLines,
+    '',
+    'To‘lovni amalga oshirgach, chek rasmini (skrinshotini) shu yerga rasm sifatida yuboring.',
+  ].join('\n');
+}
 
 function normalizePaidPlan(raw: string): PaidPlanId | null {
   const lower = raw.trim().toLowerCase();
@@ -347,23 +387,23 @@ export async function handleSubStartDeepLink(
   schedulePersistAdminState();
 
   if (botToken) {
-    const cardNumber = getPaymentCardNumber(state);
-    const cardHolder = sanitizeString(state.botConfig.cardHolder || '', 80);
-    const cardLine = cardNumber
-      ? `💳 To‘lov kartasi: ${cardNumber}${cardHolder ? `\nKarta egasi: ${cardHolder}` : ''}`
-      : '💳 Karta raqami serverda sozlanmagan (PAYMENT_CARD_NUMBER). Administrator bilan bog‘laning.';
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
       text: [
         `Assalomu alaykum, ${fullName}!`,
         '',
-        `Sizning akkauntingiz botga muvaffaqiyatli bog‘landi.`,
+        'Sizning akkauntingiz botga muvaffaqiyatli bog‘landi.',
         `Tanlangan tarif: ${PLAN_LABELS_UZ[plan]}`,
         `To‘lov summasi: ${formatAmountUzs(amountUzs)}`,
-        cardLine,
         '',
-        `To‘lovni amalga oshirgach, to‘lov cheki rasmini (skrinshot) shu yerga yuboring.`,
+        'Karta raqami va karta egasini ko‘rish uchun quyidagi «To‘lovga o‘tish» tugmasini bosing:',
       ].join('\n'),
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '💳 To‘lovga o‘tish', callback_data: `pay:${plan}` }],
+          [{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }],
+        ],
+      },
     }).catch(() => undefined);
   }
   return true;
@@ -791,12 +831,7 @@ export async function handleTelegramSubWebhookUpdate(
       const planMatch = String(cb.data).match(/^plan:(1d|30d|90d|180d|365d)$/);
       if (planMatch) {
         const plan = planMatch[1] as SubPlan;
-        const planLabel =
-          plan === '30d' || plan === '90d' || plan === '180d' || plan === '365d'
-            ? PLAN_LABELS_UZ[plan]
-            : plan === '1d'
-              ? '1 kunlik (1 kun)'
-              : plan;
+        const planLabel = getSubPlanLabel(plan);
         const now = Date.now();
         state.subscribers[tgId] = {
           telegramId: tgId,
@@ -810,35 +845,89 @@ export async function handleTelegramSubWebhookUpdate(
           expiresAt: state.subscribers[tgId]?.expiresAt ?? null,
           accessCode: state.subscribers[tgId]?.accessCode || '',
           deviceLabel: state.subscribers[tgId]?.deviceLabel || '',
-          receiptNote: `${planLabel} tanlandi, chek kutilmoqda`,
+          receiptNote: `${planLabel} tanlandi, to‘lovga o‘tish kutilmoqda`,
           contact: state.subscribers[tgId]?.contact,
           siteUserId: state.subscribers[tgId]?.siteUserId,
           discountEligible: true,
         };
         schedulePersistAdminState();
         if (subToken) {
-          const cardNumber = getPaymentCardNumber(state);
-          const cardHolder = sanitizeString(state.botConfig.cardHolder || '', 80);
-          const cardLine = cardNumber
-            ? `💳 Karta raqami: ${cardNumber}${cardHolder ? `\nKarta egasi: ${cardHolder}` : ''}`
-            : '💳 Karta raqamini administrator bilan bog‘lanib oling.';
           await callTelegramApi(subToken, 'sendMessage', {
             chat_id: tgId,
             text: [
               `📦 Tanlangan tarif: ${planLabel}`,
-              `💰 To‘lov summasi: ${formatAmountUzs(PLAN_PRICES[plan])}`,
-              cardLine,
+              `💰 Narxi: ${formatAmountUzs(PLAN_PRICES[plan])}`,
               '',
-              'To‘lovni amalga oshirgach, chek rasmini (skrinshotini) shu yerga yuboring.',
+              'To‘lov karta raqami va karta egasini ko‘rish uchun quyidagi tugmani bosing:',
             ].join('\n'),
             reply_markup: {
-              inline_keyboard: [[{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }]],
+              inline_keyboard: [
+                [{ text: '💳 To‘lovga o‘tish', callback_data: `pay:${plan}` }],
+                [{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }],
+              ],
             },
           }).catch(() => undefined);
           await callTelegramApi(subToken, 'answerCallbackQuery', {
             callback_query_id: String(cb.id),
           }).catch(() => undefined);
         }
+        return;
+      }
+
+      const payMatch = String(cb.data).match(/^pay:(1d|30d|90d|180d|365d)$/);
+      if (payMatch) {
+        const plan = payMatch[1] as SubPlan;
+        const planLabel = getSubPlanLabel(plan);
+        const now = Date.now();
+        const existing = state.subscribers[tgId];
+        state.subscribers[tgId] = {
+          telegramId: tgId,
+          fullName,
+          username,
+          plan,
+          status: existing?.status === 'active' ? 'active' : 'pending',
+          amountUzs: PLAN_PRICES[plan],
+          createdAt: existing?.createdAt || now,
+          updatedAt: now,
+          expiresAt: existing?.expiresAt ?? null,
+          accessCode: existing?.accessCode || '',
+          deviceLabel: existing?.deviceLabel || '',
+          receiptNote: `${planLabel} — karta ma’lumotlari yuborildi, chek kutilmoqda`,
+          contact: existing?.contact,
+          siteUserId: existing?.siteUserId,
+          discountEligible: existing?.discountEligible ?? true,
+        };
+        schedulePersistAdminState();
+        if (subToken) {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: buildPaymentDetailsText(plan, state),
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '🧾 Chek yuborish', callback_data: `receipt_info:${plan}` }],
+                [{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }],
+              ],
+            },
+          }).catch(() => undefined);
+          await callTelegramApi(subToken, 'answerCallbackQuery', {
+            callback_query_id: String(cb.id),
+          }).catch(() => undefined);
+        }
+        return;
+      }
+
+      const receiptInfoMatch = String(cb.data).match(/^receipt_info:(1d|30d|90d|180d|365d)$/);
+      if (receiptInfoMatch) {
+        if (subToken) {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: 'To‘lov cheki skrinshotini (rasmini) shu chatga oddiy rasm sifatida yuboring. Administrator tekshirgach, obunangiz faollashtiriladi va sizga kirish kodi yuboriladi.',
+          }).catch(() => undefined);
+          await callTelegramApi(subToken, 'answerCallbackQuery', {
+            callback_query_id: String(cb.id),
+          }).catch(() => undefined);
+        }
+        return;
       }
       return;
     }
@@ -862,7 +951,7 @@ export async function handleTelegramSubWebhookUpdate(
             chat_id: tgId,
             text: 'Iltimos, quyidagi tugma orqali o‘zingizning kontaktingizni ulashing.',
             reply_markup: {
-              keyboard: [[{ text: '📞 Kontaktimni ulashish', request_contact: true }]],
+              keyboard: [[{ text: '📞 Kontakt ulashish', request_contact: true }]],
               resize_keyboard: true,
               one_time_keyboard: true,
             },
@@ -953,7 +1042,7 @@ export async function handleTelegramSubWebhookUpdate(
             chat_id: tgId,
             text: `Assalomu alaykum, ${fullName}!\nPM-Ustoz obuna tariflarini ko‘rish uchun avval kontaktingizni ulashing:`,
             reply_markup: {
-              keyboard: [[{ text: '📞 Kontaktimni ulashish', request_contact: true }]],
+              keyboard: [[{ text: '📞 Kontakt ulashish', request_contact: true }]],
               resize_keyboard: true,
               one_time_keyboard: true,
             },

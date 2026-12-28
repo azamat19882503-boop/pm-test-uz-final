@@ -365,6 +365,12 @@ export function getPaymentCardNumber(state: AdminOperationalState): string {
   return sanitizeString(state.botConfig.cardNumber || '', 24);
 }
 
+export function getPaymentCardHolder(state: AdminOperationalState): string {
+  const fromEnv = sanitizeString(process.env.PAYMENT_CARD_HOLDER || '', 80);
+  if (fromEnv) return fromEnv;
+  return sanitizeString(state.botConfig.cardHolder || '', 80);
+}
+
 export function normalizeTelegramTarget(raw: string): string {
   const cleaned = raw.trim().slice(0, 64);
   if (!cleaned) return '';
