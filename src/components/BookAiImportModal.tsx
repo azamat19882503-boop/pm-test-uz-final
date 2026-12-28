@@ -22,8 +22,10 @@ import {
   normalizeForCompare,
 } from '../lib/questionDedupe.ts';
 
-const MAX_UPLOAD_WIDTH = 1200;
-const JPEG_QUALITY = 0.8;
+const MAX_IMAGE_DIMENSION = 1400;
+const JPEG_QUALITY = 0.78;
+const TARGET_MAX_BYTES = 380 * 1024;
+const CLIENT_REQUEST_TIMEOUT_MS = 56_000;
 
 interface BookPageItem {
   id: string;
@@ -32,6 +34,14 @@ interface BookPageItem {
   base64: string;
   mimeType: string;
   width: number;
+  height: number;
+  sizeBytes: number;
+}
+
+function estimateBase64Bytes(base64: string): number {
+  if (!base64) return 0;
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -44,43 +54,92 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 }
 
 /**
- * Compresses an image file or data URL in the browser via Canvas so its width
- * never exceeds `maxWidth` (1200px by default) and encodes it as JPEG (`0.8`).
+ * Resizes and compresses an image file or data URL in the browser via Canvas
+ * so neither width nor height exceeds `maxDimension` (1400px by default),
+ * encoding as JPEG (`0.78`) and adaptively stepping down quality/scale if
+ * needed to keep the payload lightweight (~380 KB max) while preserving
+ * crisp text and math formulas.
  */
-async function compressImageToJpegMaxWidth(
+async function compressBookImage(
   source: File | string,
-  maxWidth = MAX_UPLOAD_WIDTH,
-  quality = JPEG_QUALITY,
-): Promise<{ dataUrl: string; base64: string; mimeType: string; width: number }> {
+  maxDimension = MAX_IMAGE_DIMENSION,
+  initialQuality = JPEG_QUALITY,
+): Promise<{
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}> {
   const isFile = typeof source !== 'string';
   const src = isFile ? URL.createObjectURL(source) : source;
   try {
     const img = await loadImageElement(src);
     const natW = Math.max(1, img.naturalWidth || 1);
     const natH = Math.max(1, img.naturalHeight || 1);
-    const scale = natW > maxWidth ? maxWidth / natW : 1;
-    const width = Math.max(1, Math.round(natW * scale));
-    const height = Math.max(1, Math.round(natH * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Canvas konteksti ochilmadi. Brauzerni yangilab qayta urinib ko‘ring.');
-    }
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
+    const longestSide = Math.max(natW, natH);
+    let scale = longestSide > maxDimension ? maxDimension / longestSide : 1;
 
     const mimeType = 'image/jpeg';
-    const dataUrl = canvas.toDataURL(mimeType, quality);
-    const base64 = dataUrl.split(',')[1] || '';
-    if (!base64) {
+    const qualitySteps = [initialQuality, 0.7, 0.62, 0.54];
+    let bestResult: {
+      dataUrl: string;
+      base64: string;
+      width: number;
+      height: number;
+      sizeBytes: number;
+    } | null = null;
+
+    const render = (targetScale: number, quality: number) => {
+      const width = Math.max(1, Math.round(natW * targetScale));
+      const height = Math.max(1, Math.round(natH * targetScale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Canvas konteksti ochilmadi. Brauzerni yangilab qayta urinib ko‘ring.');
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, width, height);
+      const dataUrl = canvas.toDataURL(mimeType, quality);
+      const base64 = dataUrl.split(',')[1] || '';
+      if (!base64) {
+        throw new Error('Rasmni siqishda bo‘sh natija olindi.');
+      }
+      return {
+        dataUrl,
+        base64,
+        width,
+        height,
+        sizeBytes: estimateBase64Bytes(base64),
+      };
+    };
+
+    for (const q of qualitySteps) {
+      const attempt = render(scale, q);
+      bestResult = attempt;
+      if (attempt.sizeBytes <= TARGET_MAX_BYTES) break;
+    }
+
+    // Last-resort gentle downscale if a very dense page still exceeds target size
+    if (bestResult && bestResult.sizeBytes > TARGET_MAX_BYTES && Math.max(bestResult.width, bestResult.height) > 1000) {
+      scale = scale * 0.82;
+      const smaller = render(scale, 0.62);
+      if (smaller.sizeBytes < bestResult.sizeBytes) {
+        bestResult = smaller;
+      }
+    }
+
+    if (!bestResult) {
       throw new Error('Rasmni siqishda bo‘sh natija olindi.');
     }
-    return { dataUrl, base64, mimeType, width };
+
+    return { ...bestResult, mimeType };
   } finally {
     if (isFile) URL.revokeObjectURL(src);
   }
@@ -207,7 +266,7 @@ export function BookAiImportModal({
       const toProcess = incoming.slice(0, slotsLeft);
       const nextItems: BookPageItem[] = [];
       for (const file of toProcess) {
-        const compressed = await compressImageToJpegMaxWidth(file, MAX_UPLOAD_WIDTH, JPEG_QUALITY);
+        const compressed = await compressBookImage(file, MAX_IMAGE_DIMENSION, JPEG_QUALITY);
         nextItems.push({
           id: `pg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
           name: file.name,
@@ -215,6 +274,8 @@ export function BookAiImportModal({
           base64: compressed.base64,
           mimeType: compressed.mimeType,
           width: compressed.width,
+          height: compressed.height,
+          sizeBytes: compressed.sizeBytes,
         });
       }
       setPages((prev) => [...prev, ...nextItems]);
@@ -241,24 +302,48 @@ export function BookAiImportModal({
     try {
       for (let i = 0; i < pages.length; i++) {
         const page = pages[i];
-        setProgressText(`${i + 1} / ${pages.length}-sahifa tayyorlanmoqda va AI bilan tahlil qilinmoqda...`);
-
-        // Ensure image is always <= 1200px wide JPEG (0.8) right before sending
         const ready =
-          page.mimeType === 'image/jpeg' && page.width <= MAX_UPLOAD_WIDTH && page.base64
-            ? { base64: page.base64, mimeType: page.mimeType }
-            : await compressImageToJpegMaxWidth(page.dataUrl, MAX_UPLOAD_WIDTH, JPEG_QUALITY);
+          page.mimeType === 'image/jpeg' &&
+          page.width <= MAX_IMAGE_DIMENSION &&
+          page.height <= MAX_IMAGE_DIMENSION &&
+          page.sizeBytes > 0 &&
+          page.sizeBytes <= TARGET_MAX_BYTES * 1.25 &&
+          page.base64
+            ? { base64: page.base64, mimeType: page.mimeType, sizeBytes: page.sizeBytes }
+            : await compressBookImage(page.dataUrl, MAX_IMAGE_DIMENSION, JPEG_QUALITY);
 
-        const res = await fetch('/api/ai/extract-book-questions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            images: [{ data: ready.base64, mimeType: ready.mimeType, pageIndex: i }],
-            defaultSubject,
-            defaultGrade,
-            defaultWeek,
-          }),
-        });
+        const sizeKb = Math.max(1, Math.round(ready.sizeBytes / 1024));
+        setProgressText(`Sahifa tahlil qilinmoqda: ${i + 1} / ${pages.length} (~${sizeKb} KB)...`);
+
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), CLIENT_REQUEST_TIMEOUT_MS);
+        let res: Response;
+        try {
+          res = await fetch('/api/ai/extract-book-questions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              images: [{ data: ready.base64, mimeType: ready.mimeType, pageIndex: i }],
+              defaultSubject,
+              defaultGrade,
+              defaultWeek,
+            }),
+          });
+        } catch (fetchErr) {
+          if (fetchErr instanceof DOMException && fetchErr.name === 'AbortError') {
+            pageErrors.push(
+              `${i + 1}-sahifa: Tahlil vaqti tugadi. Tiniqroq yoki kichikroq kesilgan rasm bilan qayta urinib ko‘ring.`,
+            );
+            continue;
+          }
+          pageErrors.push(
+            `${i + 1}-sahifa: Tarmoq xatoligi (${fetchErr instanceof Error ? fetchErr.message : 'aloqa uzildi'}).`,
+          );
+          continue;
+        } finally {
+          window.clearTimeout(timeoutId);
+        }
 
         const rawText = await res.text();
         let data: Record<string, unknown> | null = null;
@@ -605,6 +690,9 @@ export function BookAiImportModal({
                       <img src={p.dataUrl} alt={p.name} className="w-full h-full object-cover" />
                       <div className="absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-[#0F2140]/80 text-white text-[10px] font-bold">
                         {idx + 1}-sahifa
+                      </div>
+                      <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-[#0F2140]/75 text-white text-[10px] font-medium">
+                        {Math.max(1, Math.round(p.sizeBytes / 1024))} KB
                       </div>
                       <button
                         type="button"

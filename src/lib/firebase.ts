@@ -13,9 +13,13 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromCache,
   getFirestore,
+  initializeFirestore,
   limit,
   orderBy,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   runTransaction,
   serverTimestamp,
@@ -89,9 +93,26 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+
+function createFirestoreDb() {
+  const dbId = firebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      dbId,
+    );
+  } catch {
+    // Fallback if already initialized (e.g. hot reload) or IndexedDB is unavailable in private mode
+    return dbId ? getFirestore(app, dbId) : getFirestore(app);
+  }
+}
+
+export const db = createFirestoreDb();
 export const auth = getAuth(app);
 
 const googleProvider = new GoogleAuthProvider();
@@ -149,9 +170,17 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+const CONN_CHECK_SESSION_KEY = 'pm_fb_conn_checked_v1';
+
 export async function testConnection(): Promise<void> {
   try {
+    if (typeof window !== 'undefined' && window.sessionStorage.getItem(CONN_CHECK_SESSION_KEY) === '1') {
+      return;
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem(CONN_CHECK_SESSION_KEY, '1');
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
@@ -280,9 +309,21 @@ export async function updateUserProfileInfo(
       clean.grade = updates.grade;
       boardClean.grade = updates.grade;
     }
-    await updateDoc(doc(db, 'users', uid), clean);
-    await updateDoc(doc(db, 'leaderboard', uid), boardClean);
-    invalidateTtlCache(CACHE_LEADERBOARD_KEY);
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), clean);
+    batch.update(doc(db, 'leaderboard', uid), boardClean);
+    await batch.commit();
+    const existingBoard = readTtlCache<LeaderboardEntry[]>(CACHE_LEADERBOARD_KEY, CACHE_TTL_15_MIN);
+    const existingRow = existingBoard?.find((entry) => entry.userId === uid);
+    if (existingRow) {
+      upsertCachedLeaderboardEntry({
+        ...existingRow,
+        ...(updates.displayName !== undefined ? { displayName: String(boardClean.displayName) } : {}),
+        ...(updates.district !== undefined ? { district: String(boardClean.district) } : {}),
+        ...(updates.school !== undefined ? { school: String(boardClean.school) } : {}),
+        ...(updates.grade !== undefined ? { grade: updates.grade } : {}),
+      });
+    }
     invalidateTtlCache(CACHE_STUDENTS_KEY);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, userPath);
@@ -447,10 +488,53 @@ export async function persistSessionProgress(params: {
     }
 
     await batch.commit();
-    invalidateTtlCache(CACHE_LEADERBOARD_KEY);
-    invalidateTtlCache(CACHE_PUBLIC_ACTIVITIES_KEY);
+    upsertCachedLeaderboardEntry({
+      userId: profile.uid,
+      displayName: profile.displayName.slice(0, 80),
+      district: profile.district.slice(0, 60),
+      school: profile.school.slice(0, 100),
+      grade: profile.grade,
+      xp: Math.min(100000, Math.max(0, Math.floor(params.nextXp))),
+      streak: Math.min(3650, Math.max(0, Math.floor(params.nextStreak))),
+      goldenOwlEarned: params.nextGoldenOwl,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
+export async function persistBatchedXpUpdate(params: {
+  profile: UserProfile;
+  nextXp: number;
+  lastActiveDate?: string;
+}): Promise<void> {
+  const { profile } = params;
+  const userPath = `users/${profile.uid}`;
+  const clampedXp = Math.min(100000, Math.max(0, Math.floor(params.nextXp)));
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', profile.uid), {
+      xp: clampedXp,
+      lastActiveDate: params.lastActiveDate || new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'leaderboard', profile.uid), {
+      xp: clampedXp,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    upsertCachedLeaderboardEntry({
+      userId: profile.uid,
+      displayName: profile.displayName.slice(0, 80),
+      district: profile.district.slice(0, 60),
+      school: profile.school.slice(0, 100),
+      grade: profile.grade,
+      xp: clampedXp,
+      streak: Math.min(3650, Math.max(0, Math.floor(profile.streak))),
+      goldenOwlEarned: profile.goldenOwlEarned,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 }
 
@@ -477,10 +561,12 @@ export const CACHE_QUESTIONS_KEY = 'pm_cached_questions';
 export const CACHE_VERSION_KEY = 'pm_cached_version';
 const CACHE_SCOPE_KEY = 'pm_cached_questions_scope';
 const CACHE_QUESTIONS_TS_KEY = 'pm_cached_questions_ts';
+const CACHE_QUESTIONS_META_TS_KEY = 'pm_cached_questions_meta_ts';
 
 const CACHE_PUBLISHED_Q_KEY = 'pm_cache_published_questions_v1';
 const CACHE_ADMIN_Q_KEY = 'pm_cache_admin_questions_v1';
 const CACHE_VERSION_TTL_KEY = 'pm_cache_questions_version_v1';
+const CACHE_SYSTEM_META_KEY = 'pm_cache_system_metadata_v1';
 const CACHE_LEADERBOARD_KEY = 'pm_cache_leaderboard_v1';
 const CACHE_STUDENTS_KEY = 'pm_cache_students_v1';
 const CACHE_REPORTS_KEY = 'pm_cache_reports_v1';
@@ -490,7 +576,15 @@ const CACHE_LIVE_ACTIVITY_ENABLED_KEY = 'pm_cache_live_activity_enabled_v1';
 
 export const CACHE_TTL_15_MIN = 15 * 60 * 1000;
 export const CACHE_TTL_30_MIN = 30 * 60 * 1000;
+export const CACHE_TTL_12_HOURS = 12 * 60 * 60 * 1000;
+export const CACHE_TTL_24_HOURS = 24 * 60 * 60 * 1000;
 export const LEADERBOARD_QUERY_LIMIT = 50;
+
+export interface SystemMetadataInfo {
+  questionsVersion: number;
+  liveActivityEnabled: boolean;
+  updatedAtMs: number;
+}
 
 interface TtlCacheEntry<T> {
   data: T;
@@ -498,6 +592,7 @@ interface TtlCacheEntry<T> {
 }
 
 const memoryTtlCache = new Map<string, TtlCacheEntry<unknown>>();
+let inFlightSystemMetaPromise: Promise<SystemMetadataInfo> | null = null;
 
 function readTtlCache<T>(key: string, ttlMs: number): T | null {
   const now = Date.now();
@@ -541,10 +636,56 @@ function invalidateQuestionCaches(): void {
   invalidateTtlCache(CACHE_PUBLISHED_Q_KEY);
   invalidateTtlCache(CACHE_ADMIN_Q_KEY);
   invalidateTtlCache(CACHE_VERSION_TTL_KEY);
+  invalidateTtlCache(CACHE_SYSTEM_META_KEY);
   try {
     window.localStorage.removeItem(CACHE_QUESTIONS_TS_KEY);
   } catch {
     // ignore storage errors
+  }
+}
+
+function writeSystemMetadataCache(meta: SystemMetadataInfo): void {
+  writeTtlCache(CACHE_SYSTEM_META_KEY, meta);
+  writeTtlCache(CACHE_VERSION_TTL_KEY, meta.questionsVersion);
+  writeTtlCache(CACHE_LIVE_ACTIVITY_ENABLED_KEY, meta.liveActivityEnabled);
+}
+
+/** Update the current user's cached leaderboard row in-place to avoid re-reading 50 docs after every session. */
+export function upsertCachedLeaderboardEntry(entry: LeaderboardEntry): void {
+  const existing = readTtlCache<LeaderboardEntry[]>(CACHE_LEADERBOARD_KEY, CACHE_TTL_15_MIN);
+  if (!existing) return;
+  const next = [...existing.filter((item) => item.userId !== entry.userId), entry]
+    .sort((a, b) => b.xp - a.xp)
+    .slice(0, LEADERBOARD_QUERY_LIMIT);
+  writeTtlCache(CACHE_LEADERBOARD_KEY, next);
+}
+
+/** Patch cached question lists in-place after an admin edit to avoid re-downloading the full collection. */
+export function patchCachedQuestions(
+  updater: (items: Question[]) => Question[],
+  version?: number,
+  isAdminScope?: boolean,
+): void {
+  const pubCached = readTtlCache<Question[]>(CACHE_PUBLISHED_Q_KEY, CACHE_TTL_24_HOURS);
+  if (pubCached) {
+    writeTtlCache(
+      CACHE_PUBLISHED_Q_KEY,
+      updater(pubCached).filter((q) => q.status === 'published'),
+    );
+  }
+  const admCached = readTtlCache<Question[]>(CACHE_ADMIN_Q_KEY, CACHE_TTL_24_HOURS);
+  if (admCached) {
+    writeTtlCache(CACHE_ADMIN_Q_KEY, updater(admCached));
+  }
+  const mainCached = readCachedQuestions();
+  if (mainCached) {
+    const nextList = updater(mainCached.questions);
+    writeCachedQuestions(
+      nextList,
+      version ?? mainCached.version,
+      isAdminScope ?? mainCached.isAdminScope,
+      mainCached.remoteUpdatedAtMs,
+    );
   }
 }
 
@@ -553,6 +694,7 @@ export function readCachedQuestions(): {
   version: number;
   isAdminScope: boolean;
   isFresh: boolean;
+  remoteUpdatedAtMs: number;
 } | null {
   try {
     const rawVersion = window.localStorage.getItem(CACHE_VERSION_KEY);
@@ -564,8 +706,15 @@ export function readCachedQuestions(): {
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
     const isAdminScope = window.localStorage.getItem(CACHE_SCOPE_KEY) === 'admin';
     const savedAt = Number(window.localStorage.getItem(CACHE_QUESTIONS_TS_KEY) || 0);
-    const isFresh = savedAt > 0 && Date.now() - savedAt < CACHE_TTL_30_MIN;
-    return { questions: parsed as Question[], version, isAdminScope, isFresh };
+    const remoteUpdatedAtMs = Number(window.localStorage.getItem(CACHE_QUESTIONS_META_TS_KEY) || 0);
+    const isFresh = savedAt > 0 && Date.now() - savedAt < CACHE_TTL_24_HOURS;
+    return {
+      questions: parsed as Question[],
+      version,
+      isAdminScope,
+      isFresh,
+      remoteUpdatedAtMs: Number.isFinite(remoteUpdatedAtMs) ? remoteUpdatedAtMs : 0,
+    };
   } catch {
     return null;
   }
@@ -575,37 +724,80 @@ export function writeCachedQuestions(
   questions: Question[],
   version: number,
   isAdminScope: boolean,
+  remoteUpdatedAtMs = 0,
 ): void {
   try {
     window.localStorage.setItem(CACHE_QUESTIONS_KEY, JSON.stringify(questions));
     window.localStorage.setItem(CACHE_VERSION_KEY, String(version));
     window.localStorage.setItem(CACHE_SCOPE_KEY, isAdminScope ? 'admin' : 'public');
     window.localStorage.setItem(CACHE_QUESTIONS_TS_KEY, String(Date.now()));
+    if (remoteUpdatedAtMs > 0) {
+      window.localStorage.setItem(CACHE_QUESTIONS_META_TS_KEY, String(remoteUpdatedAtMs));
+    }
   } catch {
     // Gracefully skip if localStorage quota is full (e.g., many cropped images)
   }
 }
 
-export async function fetchQuestionsVersion(opts?: { forceRefresh?: boolean }): Promise<number> {
+/**
+ * Fetches the lightweight `system/metadata` sentinel document once per 12h TTL
+ * (deduping concurrent callers) so question version checks and live-activity
+ * flags share a single Firestore read.
+ */
+export async function fetchSystemMetadata(opts?: {
+  forceRefresh?: boolean;
+}): Promise<SystemMetadataInfo> {
   if (!opts?.forceRefresh) {
-    const cached = readTtlCache<number>(CACHE_VERSION_TTL_KEY, CACHE_TTL_30_MIN);
+    const cached = readTtlCache<SystemMetadataInfo>(CACHE_SYSTEM_META_KEY, CACHE_TTL_12_HOURS);
     if (cached !== null) return cached;
   }
-  try {
-    const snap = await getDoc(doc(db, 'system', 'metadata'));
-    const v = snap.exists() ? Number(snap.data()?.questionsVersion) : 1;
-    const valid = Number.isInteger(v) && v >= 1 ? v : 1;
-    writeTtlCache(CACHE_VERSION_TTL_KEY, valid);
-    return valid;
-  } catch {
-    return 1;
+  if (inFlightSystemMetaPromise && !opts?.forceRefresh) {
+    return inFlightSystemMetaPromise;
   }
+  let request: Promise<SystemMetadataInfo> | null = null;
+  request = (async (): Promise<SystemMetadataInfo> => {
+    try {
+      const snap = await getDoc(doc(db, 'system', 'metadata'));
+      const data = snap.exists() ? snap.data() : undefined;
+      const rawV = Number(data?.questionsVersion);
+      const questionsVersion = Number.isInteger(rawV) && rawV >= 1 ? rawV : 1;
+      const liveActivityEnabled =
+        typeof data?.liveActivityEnabled === 'boolean' ? data.liveActivityEnabled : true;
+      const rawUpdated = data?.updatedAt as { toMillis?: () => number } | number | undefined;
+      const updatedAtMs =
+        typeof rawUpdated === 'number'
+          ? rawUpdated
+          : typeof rawUpdated?.toMillis === 'function'
+            ? rawUpdated.toMillis()
+            : 0;
+      const meta: SystemMetadataInfo = { questionsVersion, liveActivityEnabled, updatedAtMs };
+      writeSystemMetadataCache(meta);
+      return meta;
+    } catch {
+      const stale = readTtlCache<SystemMetadataInfo>(CACHE_SYSTEM_META_KEY, Number.MAX_SAFE_INTEGER);
+      return stale ?? { questionsVersion: 1, liveActivityEnabled: true, updatedAtMs: 0 };
+    } finally {
+      if (inFlightSystemMetaPromise === request) {
+        inFlightSystemMetaPromise = null;
+      }
+    }
+  })();
+  inFlightSystemMetaPromise = request;
+  return request;
+}
+
+export async function fetchQuestionsVersion(opts?: { forceRefresh?: boolean }): Promise<number> {
+  const meta = await fetchSystemMetadata(opts);
+  return meta.questionsVersion;
 }
 
 export async function bumpQuestionsVersion(adminUid?: string): Promise<number> {
   const uid = adminUid || auth.currentUser?.uid || '';
   const metaRef = doc(db, 'system', 'metadata');
   try {
+    const prevLive =
+      readTtlCache<SystemMetadataInfo>(CACHE_SYSTEM_META_KEY, Number.MAX_SAFE_INTEGER)
+        ?.liveActivityEnabled ?? true;
     const nextVersion = await runTransaction(db, async (tx) => {
       const snap = await tx.get(metaRef);
       const current = snap.exists() ? Number(snap.data()?.questionsVersion) || 1 : 0;
@@ -625,7 +817,11 @@ export async function bumpQuestionsVersion(adminUid?: string): Promise<number> {
       return next;
     });
     invalidateQuestionCaches();
-    writeTtlCache(CACHE_VERSION_TTL_KEY, nextVersion);
+    writeSystemMetadataCache({
+      questionsVersion: nextVersion,
+      liveActivityEnabled: prevLive,
+      updatedAtMs: Date.now(),
+    });
     return nextVersion;
   } catch (error) {
     console.warn('questionsVersion bump warning:', error);
@@ -636,19 +832,8 @@ export async function bumpQuestionsVersion(adminUid?: string): Promise<number> {
 export async function fetchLiveActivityEnabled(opts?: {
   forceRefresh?: boolean;
 }): Promise<boolean> {
-  if (!opts?.forceRefresh) {
-    const cached = readTtlCache<boolean>(CACHE_LIVE_ACTIVITY_ENABLED_KEY, CACHE_TTL_15_MIN);
-    if (cached !== null) return cached;
-  }
-  try {
-    const snap = await getDoc(doc(db, 'system', 'metadata'));
-    const raw = snap.exists() ? snap.data()?.liveActivityEnabled : undefined;
-    const enabled = typeof raw === 'boolean' ? raw : true;
-    writeTtlCache(CACHE_LIVE_ACTIVITY_ENABLED_KEY, enabled);
-    return enabled;
-  } catch {
-    return true;
-  }
+  const meta = await fetchSystemMetadata(opts);
+  return meta.liveActivityEnabled;
 }
 
 export async function setLiveActivityEnabled(
@@ -658,11 +843,11 @@ export async function setLiveActivityEnabled(
   const uid = adminUid || auth.currentUser?.uid || '';
   const metaRef = doc(db, 'system', 'metadata');
   try {
-    await runTransaction(db, async (tx) => {
+    const currentVersion = await runTransaction(db, async (tx) => {
       const snap = await tx.get(metaRef);
-      const currentVersion = snap.exists() ? Math.max(1, Number(snap.data()?.questionsVersion) || 1) : 1;
+      const v = snap.exists() ? Math.max(1, Number(snap.data()?.questionsVersion) || 1) : 1;
       const payload: Record<string, unknown> = {
-        questionsVersion: currentVersion,
+        questionsVersion: v,
         liveActivityEnabled: enabled,
         updatedAt: serverTimestamp(),
       };
@@ -674,8 +859,14 @@ export async function setLiveActivityEnabled(
       } else {
         tx.set(metaRef, payload);
       }
+      return v;
     });
-    writeTtlCache(CACHE_LIVE_ACTIVITY_ENABLED_KEY, enabled);
+    const prevMeta = readTtlCache<SystemMetadataInfo>(CACHE_SYSTEM_META_KEY, Number.MAX_SAFE_INTEGER);
+    writeSystemMetadataCache({
+      questionsVersion: currentVersion,
+      liveActivityEnabled: enabled,
+      updatedAtMs: prevMeta?.updatedAtMs || Date.now(),
+    });
     return enabled;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'system/metadata');
@@ -743,17 +934,30 @@ function attachOptionalVisualFields(
 
 export async function fetchPublishedQuestions(opts?: {
   forceRefresh?: boolean;
+  preferIndexedDbCache?: boolean;
 }): Promise<Question[]> {
   if (!opts?.forceRefresh) {
-    const cached = readTtlCache<Question[]>(CACHE_PUBLISHED_Q_KEY, CACHE_TTL_30_MIN);
+    const cached = readTtlCache<Question[]>(CACHE_PUBLISHED_Q_KEY, CACHE_TTL_24_HOURS);
     if (cached && cached.length > 0) return cached;
   }
+  const q = query(
+    collection(db, 'questions'),
+    where('status', '==', 'published'),
+    limit(2000),
+  );
+  if (!opts?.forceRefresh && opts?.preferIndexedDbCache) {
+    try {
+      const idbSnap = await getDocsFromCache(q);
+      if (!idbSnap.empty) {
+        const items = idbSnap.docs.map((d) => d.data() as Question);
+        writeTtlCache(CACHE_PUBLISHED_Q_KEY, items);
+        return items;
+      }
+    } catch {
+      // Cache empty or unavailable — fall through to network fetch
+    }
+  }
   try {
-    const q = query(
-      collection(db, 'questions'),
-      where('status', '==', 'published'),
-      limit(2000),
-    );
     const snap = await getDocs(q);
     const items = snap.docs.map((d) => d.data() as Question);
     if (items.length > 0) writeTtlCache(CACHE_PUBLISHED_Q_KEY, items);
@@ -765,13 +969,26 @@ export async function fetchPublishedQuestions(opts?: {
 
 export async function fetchAllQuestionsForAdmin(opts?: {
   forceRefresh?: boolean;
+  preferIndexedDbCache?: boolean;
 }): Promise<Question[]> {
   if (!opts?.forceRefresh) {
-    const cached = readTtlCache<Question[]>(CACHE_ADMIN_Q_KEY, CACHE_TTL_30_MIN);
+    const cached = readTtlCache<Question[]>(CACHE_ADMIN_Q_KEY, CACHE_TTL_24_HOURS);
     if (cached && cached.length > 0) return cached;
   }
+  const q = query(collection(db, 'questions'), limit(2000));
+  if (!opts?.forceRefresh && opts?.preferIndexedDbCache) {
+    try {
+      const idbSnap = await getDocsFromCache(q);
+      if (!idbSnap.empty) {
+        const items = idbSnap.docs.map((d) => d.data() as Question);
+        writeTtlCache(CACHE_ADMIN_Q_KEY, items);
+        return items;
+      }
+    } catch {
+      // Cache empty or unavailable — fall through to network fetch
+    }
+  }
   try {
-    const q = query(collection(db, 'questions'), limit(2000));
     const snap = await getDocs(q);
     const items = snap.docs.map((d) => d.data() as Question);
     if (items.length > 0) writeTtlCache(CACHE_ADMIN_Q_KEY, items);
@@ -820,10 +1037,10 @@ export async function deduplicateQuestionsInDb(
 export async function createQuestionInDb(
   adminUid: string,
   data: Omit<Question, 'totalAttempts' | 'wrongAttempts' | 'createdBy' | 'createdAt' | 'updatedAt'>,
-): Promise<{ created: boolean; deletedDuplicates: number; skippedDuplicates: number }> {
+): Promise<{ created: boolean; deletedDuplicates: number; skippedDuplicates: number; nextVersion?: number }> {
   const path = `questions/${data.id}`;
   try {
-    const existing = await fetchAllQuestionsForAdmin();
+    const existing = await fetchAllQuestionsForAdmin({ preferIndexedDbCache: true });
     const { uniqueIncoming, skippedDuplicates, deleteExistingIds } = deduplicateIncomingQuestions(
       [data],
       existing,
@@ -833,10 +1050,8 @@ export async function createQuestionInDb(
     const deletedDuplicates = await deleteQuestionIdsInBatches(deleteExistingIds);
 
     if (uniqueIncoming.length === 0) {
-      if (deletedDuplicates > 0) {
-        await bumpQuestionsVersion(adminUid);
-      }
-      return { created: false, deletedDuplicates, skippedDuplicates };
+      const nextVersion = deletedDuplicates > 0 ? await bumpQuestionsVersion(adminUid) : undefined;
+      return { created: false, deletedDuplicates, skippedDuplicates, nextVersion };
     }
 
     const payload: Record<string, unknown> = {
@@ -860,8 +1075,8 @@ export async function createQuestionInDb(
     };
     attachOptionalVisualFields(payload, data);
     await setDoc(doc(db, 'questions', data.id), payload);
-    await bumpQuestionsVersion(adminUid);
-    return { created: true, deletedDuplicates, skippedDuplicates: 0 };
+    const nextVersion = await bumpQuestionsVersion(adminUid);
+    return { created: true, deletedDuplicates, skippedDuplicates: 0, nextVersion };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -1035,7 +1250,7 @@ export async function updateQuestionInDb(
   id: string,
   data: Partial<Omit<Question, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
   adminUid?: string,
-): Promise<void> {
+): Promise<number> {
   const path = `questions/${id}`;
   try {
     const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -1053,17 +1268,17 @@ export async function updateQuestionInDb(
     attachOptionalVisualFields(clean, data);
 
     await updateDoc(doc(db, 'questions', id), clean);
-    await bumpQuestionsVersion(adminUid);
+    return await bumpQuestionsVersion(adminUid);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
-export async function deleteQuestionInDb(id: string, adminUid?: string): Promise<void> {
+export async function deleteQuestionInDb(id: string, adminUid?: string): Promise<number> {
   const path = `questions/${id}`;
   try {
     await deleteDoc(doc(db, 'questions', id));
-    await bumpQuestionsVersion(adminUid);
+    return await bumpQuestionsVersion(adminUid);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

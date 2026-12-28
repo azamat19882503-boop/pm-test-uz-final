@@ -19,11 +19,11 @@ import {
   deleteQuestionReportInDb,
   fetchAllQuestionsForAdmin,
   fetchLeaderboard,
-  fetchLiveActivityEnabled,
   fetchPublishedQuestions,
   fetchQuestionReportsForAdmin,
-  fetchQuestionsVersion,
   fetchStudentsForAdmin,
+  fetchSystemMetadata,
+  patchCachedQuestions,
   readCachedQuestions,
   restoreQuestionsFromBackupInDb,
   seedStarterQuestionsToDb,
@@ -49,10 +49,13 @@ import {
 
 export function useQuestionsData() {
   const [questions, setQuestions] = useState<Question[]>(() => readCachedQuestions()?.questions || []);
+  const questionsRef = useRef<Question[]>(questions);
+  questionsRef.current = questions;
   const [questionsLoading, setQuestionsLoading] = useState(false);
   const loadingTasksRef = useRef(0);
   const remoteDbQuestionsRef = useRef<Question[]>([]);
   const remoteVersionRef = useRef<number | null>(null);
+  const remoteUpdatedAtMsRef = useRef<number>(0);
   const allStarterHydratedRef = useRef(false);
   const activeSubjectOnlyRef = useRef<Subject | null>(null);
 
@@ -87,14 +90,14 @@ export function useQuestionsData() {
   const ensureSubjectQuestionsLoaded = useCallback(
     async (subject: Subject): Promise<Question[]> => {
       if (allStarterHydratedRef.current) {
-        return questions;
+        return questionsRef.current;
       }
       const alreadyCached = hasLoadedSubjectQuestions(subject);
       if (!alreadyCached) beginQuestionsLoad();
       try {
         const subjectList = await loadQuestionsBySubject(subject);
         if (allStarterHydratedRef.current) {
-          return questions;
+          return questionsRef.current;
         }
         const merged = mergeQuestionLists(subjectList, remoteDbQuestionsRef.current);
         setQuestions((prev) => {
@@ -106,13 +109,13 @@ export function useQuestionsData() {
         if (!alreadyCached) endQuestionsLoad();
       }
     },
-    [beginQuestionsLoad, endQuestionsLoad, mergeQuestionLists, questions],
+    [beginQuestionsLoad, endQuestionsLoad, mergeQuestionLists],
   );
 
   const ensureAllQuestionsLoaded = useCallback(
     async (adminFlagOverride?: boolean): Promise<Question[]> => {
       if (allStarterHydratedRef.current && hasLoadedAllStarterQuestions()) {
-        return questions;
+        return questionsRef.current;
       }
       const alreadyCached = hasLoadedAllStarterQuestions();
       if (!alreadyCached) beginQuestionsLoad();
@@ -124,65 +127,91 @@ export function useQuestionsData() {
         activeSubjectOnlyRef.current = null;
         setQuestions(mergedList);
         if (remoteVersionRef.current !== null && dbList.length > 0) {
-          writeCachedQuestions(mergedList, remoteVersionRef.current, Boolean(adminFlagOverride));
+          writeCachedQuestions(
+            mergedList,
+            remoteVersionRef.current,
+            Boolean(adminFlagOverride),
+            remoteUpdatedAtMsRef.current,
+          );
         }
         return mergedList;
       } finally {
         if (!alreadyCached) endQuestionsLoad();
       }
     },
-    [beginQuestionsLoad, endQuestionsLoad, mergeQuestionLists, questions],
+    [beginQuestionsLoad, endQuestionsLoad, mergeQuestionLists],
   );
 
   const refreshPublicData = useCallback(
     async (adminFlag: boolean, forceRefresh = false) => {
       const cached = readCachedQuestions();
+      let liveEnabled = true;
       try {
-        const hasFreshLocalCache =
-          !forceRefresh &&
+        // Single lightweight read (cached 12h) checks version, timestamp, and liveActivityEnabled together
+        const remoteMeta = await fetchSystemMetadata({ forceRefresh });
+        liveEnabled = remoteMeta.liveActivityEnabled;
+        remoteVersionRef.current = remoteMeta.questionsVersion;
+        remoteUpdatedAtMsRef.current = remoteMeta.updatedAtMs;
+        setLiveActivityEnabledState(liveEnabled);
+
+        const versionMatches = cached !== null && cached.version === remoteMeta.questionsVersion;
+        const timestampFresh =
           cached !== null &&
-          cached.isFresh &&
-          (!adminFlag || cached.isAdminScope);
+          (remoteMeta.updatedAtMs === 0 || cached.remoteUpdatedAtMs >= remoteMeta.updatedAtMs);
+        const scopeMatches = cached !== null && (!adminFlag || cached.isAdminScope);
 
-        if (hasFreshLocalCache && cached) {
-          remoteVersionRef.current = cached.version;
+        const canUseCachedQuestions =
+          !forceRefresh && cached !== null && scopeMatches && versionMatches && (cached.isFresh || timestampFresh);
+
+        if (canUseCachedQuestions && cached) {
           remoteDbQuestionsRef.current = cached.questions;
-          allStarterHydratedRef.current = true;
-          setQuestions(cached.questions);
-        } else {
-          const remoteVersion = await fetchQuestionsVersion({ forceRefresh });
-          remoteVersionRef.current = remoteVersion;
-          const canUseCache =
-            !forceRefresh &&
-            cached !== null &&
-            cached.version === remoteVersion &&
-            (!adminFlag || cached.isAdminScope);
-
-          if (canUseCache && cached) {
-            remoteDbQuestionsRef.current = cached.questions;
+          if (cached.questions.length > 100) {
             allStarterHydratedRef.current = true;
-            setQuestions(cached.questions);
-            writeCachedQuestions(cached.questions, remoteVersion, adminFlag);
-          } else {
-            const dbQuestions = adminFlag
-              ? await fetchAllQuestionsForAdmin({ forceRefresh })
-              : await fetchPublishedQuestions({ forceRefresh });
-            remoteDbQuestionsRef.current = dbQuestions;
-            if (allStarterHydratedRef.current || forceRefresh) {
-              const starterList = await loadAllStarterQuestions();
-              const mergedList = mergeQuestionLists(starterList, dbQuestions);
-              allStarterHydratedRef.current = true;
-              setQuestions(mergedList);
-              writeCachedQuestions(mergedList, remoteVersion, adminFlag);
-            } else if (dbQuestions.length > 0) {
-              setQuestions(dbQuestions);
-            }
+          }
+          setQuestions(cached.questions);
+          if (!cached.isFresh) {
+            // Refresh local TTL timestamp without re-downloading any question documents
+            writeCachedQuestions(
+              cached.questions,
+              remoteMeta.questionsVersion,
+              adminFlag,
+              remoteMeta.updatedAtMs,
+            );
+          }
+        } else {
+          const preferIndexedDbCache = !forceRefresh && versionMatches;
+          const dbQuestions = adminFlag
+            ? await fetchAllQuestionsForAdmin({ forceRefresh, preferIndexedDbCache })
+            : await fetchPublishedQuestions({ forceRefresh, preferIndexedDbCache });
+          remoteDbQuestionsRef.current = dbQuestions;
+          if (allStarterHydratedRef.current || forceRefresh) {
+            const starterList = await loadAllStarterQuestions();
+            const mergedList = mergeQuestionLists(starterList, dbQuestions);
+            allStarterHydratedRef.current = true;
+            setQuestions(mergedList);
+            writeCachedQuestions(
+              mergedList,
+              remoteMeta.questionsVersion,
+              adminFlag,
+              remoteMeta.updatedAtMs,
+            );
+          } else if (dbQuestions.length > 0) {
+            setQuestions(dbQuestions);
+            // Persist even before full starter hydration so repeat reloads stay at 0 collection reads
+            writeCachedQuestions(
+              dbQuestions,
+              remoteMeta.questionsVersion,
+              adminFlag,
+              remoteMeta.updatedAtMs,
+            );
           }
         }
       } catch {
         if (cached && cached.questions.length > 0) {
           remoteDbQuestionsRef.current = cached.questions;
-          allStarterHydratedRef.current = true;
+          if (cached.questions.length > 100) {
+            allStarterHydratedRef.current = true;
+          }
           setQuestions(cached.questions);
         }
       }
@@ -199,13 +228,6 @@ export function useQuestionsData() {
         }
       } catch {
         // Keep starter leaderboard snapshot
-      }
-
-      try {
-        const liveEnabled = await fetchLiveActivityEnabled({ forceRefresh });
-        setLiveActivityEnabledState(liveEnabled);
-      } catch {
-        // Keep default live activity flag
       }
 
       if (adminFlag) {
@@ -284,12 +306,26 @@ export function useQuestionsData() {
       ) => {
         if (authUser && isAdmin) {
           const res = await createQuestionInDb(authUser.uid, q);
-          await refreshPublicData(true, true);
           if (!res.created) {
             throw new Error(
               'Takrorlangan savol: bazada bu savolga 85%+ o‘xshash savol allaqachon mavjud. Qayta qo‘shish o‘tkazib yuborildi.',
             );
           }
+          const createdItem: Question = {
+            ...q,
+            totalAttempts: 0,
+            wrongAttempts: 0,
+            createdBy: authUser.uid,
+          };
+          remoteDbQuestionsRef.current = [createdItem, ...remoteDbQuestionsRef.current];
+          setQuestions((prev) => [createdItem, ...prev.filter((item) => item.id !== createdItem.id)]);
+          const resolvedVersion = res.nextVersion ?? (remoteVersionRef.current ?? 1) + 1;
+          patchCachedQuestions(
+            (items) => [createdItem, ...items.filter((item) => item.id !== createdItem.id)],
+            resolvedVersion,
+            true,
+          );
+          remoteVersionRef.current = resolvedVersion;
           return;
         }
         const dedup = deduplicateIncomingQuestions([q], questions, DEFAULT_DEDUPE_THRESHOLD);
@@ -406,8 +442,17 @@ export function useQuestionsData() {
         data: Partial<Omit<Question, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
       ) => {
         if (authUser && isAdmin) {
-          await updateQuestionInDb(id, data, authUser.uid);
-          await refreshPublicData(true, true);
+          const nextVersion = await updateQuestionInDb(id, data, authUser.uid);
+          remoteDbQuestionsRef.current = remoteDbQuestionsRef.current.map((q) =>
+            q.id === id ? { ...q, ...data } : q,
+          );
+          setQuestions((prev) => prev.map((q) => (q.id === id ? { ...q, ...data } : q)));
+          patchCachedQuestions(
+            (items) => items.map((q) => (q.id === id ? { ...q, ...data } : q)),
+            nextVersion,
+            true,
+          );
+          remoteVersionRef.current = nextVersion;
         } else {
           setQuestions((prev) => prev.map((q) => (q.id === id ? { ...q, ...data } : q)));
         }
@@ -415,8 +460,15 @@ export function useQuestionsData() {
 
       const handleDeleteQuestion = async (id: string) => {
         if (authUser && isAdmin) {
-          await deleteQuestionInDb(id, authUser.uid);
-          await refreshPublicData(true, true);
+          const nextVersion = await deleteQuestionInDb(id, authUser.uid);
+          remoteDbQuestionsRef.current = remoteDbQuestionsRef.current.filter((q) => q.id !== id);
+          setQuestions((prev) => prev.filter((q) => q.id !== id));
+          patchCachedQuestions(
+            (items) => items.filter((q) => q.id !== id),
+            nextVersion,
+            true,
+          );
+          remoteVersionRef.current = nextVersion;
         } else {
           setQuestions((prev) => prev.filter((q) => q.id !== id));
         }

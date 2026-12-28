@@ -53,6 +53,8 @@ export async function loadAllStarterQuestions(): Promise<Question[]> {
   return allInFlight;
 }
 
+export const loadAllLocalQuestions = loadAllStarterQuestions;
+
 export function getLoadedStarterQuestions(): Question[] {
   if (allCache) return allCache;
   return [

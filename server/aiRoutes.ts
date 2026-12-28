@@ -17,6 +17,38 @@ const audioAi = new GoogleGenAI({
 const MODEL_NAME = 'gemini-helium';
 const BOOK_EXTRACT_MODEL_NAME = 'gemini-2.5-flash';
 const TTS_MODEL_NAME = 'gemini-3.8-flash-lite-tts';
+const BOOK_EXTRACT_ROUTE_BUDGET_MS = 52_000;
+const BOOK_EXTRACT_PAGE_TIMEOUT_MS = 48_000;
+const MIN_PAGE_BUDGET_MS = 6_000;
+
+class AiTimeoutError extends Error {
+  readonly code = 'AI_TIMEOUT';
+  constructor(message: string) {
+    super(message);
+    this.name = 'AbortError';
+  }
+}
+
+async function runWithTimeout<T>(
+  task: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  timeoutMessage = 'AI javob berishi ko‘p vaqt oldi (vaqt tugadi).',
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new AiTimeoutError(timeoutMessage);
+      controller.abort(err);
+      reject(err);
+    }, Math.max(1000, timeoutMs));
+  });
+  try {
+    return await Promise.race([task(controller.signal), timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export function hasConfiguredGeminiKey(): boolean {
   const key = (process.env.GEMINI_API_KEY || '').trim();
@@ -35,6 +67,21 @@ function getApiErrorMessage(err: unknown, includeDetail = false): { status: numb
   const raw = err instanceof Error ? err.message : String(err);
   const safeDetail = includeDetail ? redactSecrets(raw) : '';
 
+  if (
+    err instanceof AiTimeoutError ||
+    (err instanceof Error && err.name === 'AbortError') ||
+    raw.includes('AI_TIMEOUT') ||
+    raw.includes('DEADLINE_EXCEEDED') ||
+    raw.includes('ETIMEDOUT') ||
+    raw.includes('504') ||
+    raw.toLowerCase().includes('timed out')
+  ) {
+    return {
+      status: 504,
+      message:
+        'AI javob berishi ko‘p vaqt oldi (vaqt tugadi). Rasmni kichikroq/tiniqroq kesib qayta urinib ko‘ring.',
+    };
+  }
   if (
     raw.includes('API_KEY_INVALID') ||
     raw.includes('PERMISSION_DENIED') ||
@@ -731,20 +778,14 @@ export function registerAiRoutes(app: Express): void {
       };
 
       const extractPrompt = [
-        `Sen Prezident maktabi imtihon kitoblaridan test savollarini 100% aniq raqamlashtiruvchi yordamchisan.`,
-        `Ushbu sahifadagi BARCHA aniq ko‘p variantli (test) savollarni ajratib ber.`,
-        `Agar javob kaliti ko‘rinmasa, matematik/mantiqiy yechimni o‘zing hisoblab, to‘g‘ri correctIndex (0..3) ni aniq top.`,
-        `Standart fan: ${defaultSubject}, standart sinf: ${defaultGrade}, standart hafta: ${defaultWeek}.`,
-        '',
-        `QOIDALAR:`,
-        `1. Savol matni va tushuntirish toza o‘zbek lotin alifbosida bo‘lsin (ingliz tili savolining asl matni saqlansin).`,
-        `2. Har bir savolda AYNAN 4 ta variant bo‘lsin. Kitobda 5 ta bo‘lsa, to‘g‘ri javobni saqlagan holda 4 tasini tanla. Agar variantlar faqat rasmdan iborat bo‘lsa, qisqa nom yoz ("A shakl", "B shakl", "C shakl", "D shakl").`,
-        `3. CHIZMA / DIAGRAMMA / GRAFIK:`,
-        `   - Agar savolda geometrik shakl, burchak, soat, son o‘qi, jadval, ustunli/doiraviy diagramma, kasr doirasi, panjara yoki oddiy naqsh bo‘lsa: visualType = "svg" qil va visualSvg ichiga 100% tiniq, sodda, o‘qilishi oson <svg viewBox="0 0 320 200" xmlns="http://www.w3.org/2000/svg">...</svg> kodini yoz (hech qanday <script>, <image> yoki tashqi havola ishlatma!).`,
-        `   - Agar savolda murakkab rasm, fotosurat, 3D chizma yoki hayotiy illyustratsiya bo‘lsa: visualType = "crop" qil va cropBox ga [ymin, xmin, ymax, xmax] koordinatalarini 0..1000 oralig‘ida aniq qaytar.`,
-        `   - Agar rasm/chizma umuman bo‘lmasa: visualType = "none".`,
-        `4. Agar A, B, C, D variantlarning o‘zida alohida shakllar/rasmlar bo‘lsa, optionVisuals massivida (4 ta element) har bir variant uchun { type: "svg"|"crop"|"none", svg, cropBox } qaytar.`,
-        `5. explanation: 3–4-sinf o‘quvchisi tushunadigan qisqa qadamma-qadam yechim (kamida 15 belgi, maksimal 700 belgi).`,
+        `Sahifadagi barcha test savollarini JSON qilib ajrat. Standart: fan=${defaultSubject}, sinf=${defaultGrade}, hafta=${defaultWeek}.`,
+        `Qoidalar:`,
+        `- Til: o‘zbek lotin (ingliz tili savol matni aslida qolsin).`,
+        `- Aynan 4 variant (5 ta bo‘lsa to‘g‘risini saqlab 4 tasini ol; faqat rasmli variantga "A shakl".."D shakl" yoz).`,
+        `- correctIndex: 0..3; javob kaliti bo‘lmasa o‘zing yechib top.`,
+        `- visualType: oddiy shakl/burchak/soat/son o‘qi/jadval/diagramma/kasr/panjara -> "svg" (visualSvg: toza <svg viewBox="0 0 320 200" xmlns="http://www.w3.org/2000/svg">...</svg>, script/image/havola yo‘q); murakkab rasm/foto/3D -> "crop" (cropBox: [ymin,xmin,ymax,xmax] 0..1000); chizmasiz -> "none".`,
+        `- Variantlarda alohida rasm bo‘lsa optionVisuals (4 ta) ga {type, svg, cropBox} qaytar.`,
+        `- explanation: 3–4-sinfga mos juda qisqa yechim (maks 450 belgi).`,
       ].join('\n');
 
       const schema = {
@@ -787,8 +828,20 @@ export function registerAiRoutes(app: Express): void {
 
       const extracted: unknown[] = [];
       const errors: string[] = [];
+      const routeDeadline = Date.now() + BOOK_EXTRACT_ROUTE_BUDGET_MS;
 
       for (let i = 0; i < rawImages.length; i++) {
+        const remainingMs = routeDeadline - Date.now();
+        if (remainingMs < MIN_PAGE_BUDGET_MS) {
+          const timeoutMsg =
+            'AI tahlili server vaqt chegarasiga yetdi. Sahifalarni bittadan yoki kichikroq rasm bilan qayta yuboring.';
+          if (extracted.length === 0) {
+            return res.status(504).json({ error: timeoutMsg, questions: extracted, errors });
+          }
+          errors.push(`${i + 1}-sahifa: ${timeoutMsg}`);
+          break;
+        }
+
         const img = rawImages[i] as { data?: unknown; mimeType?: unknown; pageIndex?: unknown };
         const base64 =
           typeof img?.data === 'string' ? img.data.replace(/^data:[^;]+;base64,/, '').trim() : '';
@@ -804,28 +857,34 @@ export function registerAiRoutes(app: Express): void {
         }
 
         try {
-          const interaction = await ai.interactions.create({
-            model: BOOK_EXTRACT_MODEL_NAME,
-            input: [
-              {
-                type: 'image',
-                mime_type: mimeType,
-                data: base64,
-              },
-              {
-                type: 'text',
-                text: extractPrompt,
-              },
-            ],
-            system_instruction:
-              "Sen Prezident maktabi testlarini kitob sahifalaridan aniq ajratuvchi mutaxassissan. Barcha savol va yechimlar faqat o‘zbek lotin alifbosida (ingliz tili matnlari aslida) bo‘lsin. Chizmalarni aniq va chiroyli SVG qilib chiz yoki murakkab rasmlarga [ymin, xmin, ymax, xmax] (0..1000) cropBox ber.",
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema,
-            },
-          });
+          const pageTimeoutMs = Math.min(BOOK_EXTRACT_PAGE_TIMEOUT_MS, remainingMs);
+          const interaction = await runWithTimeout(
+            () =>
+              ai.interactions.create({
+                model: BOOK_EXTRACT_MODEL_NAME,
+                input: [
+                  {
+                    type: 'image',
+                    mime_type: mimeType,
+                    data: base64,
+                  },
+                  {
+                    type: 'text',
+                    text: extractPrompt,
+                  },
+                ],
+                system_instruction:
+                  'Kitob sahifasidan test savollarini qisqa va aniq JSON qilib ajrat. Faqat o‘zbek lotin (ingliz tili matnlari aslida). Chizmani sodda SVG yoki [ymin,xmin,ymax,xmax] cropBox qilib ber.',
+                store: false,
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema,
+                },
+              }),
+            pageTimeoutMs,
+            'Sahifa tahlili vaqtdan oshib ketdi. Kichikroq yoki tiniqroq rasm bilan qayta urinib ko‘ring.',
+          );
 
           const rawText = interaction.output_text?.trim();
           if (!rawText) {
@@ -897,7 +956,13 @@ export function registerAiRoutes(app: Express): void {
         } catch (pageErr) {
           const mapped = getApiErrorMessage(pageErr, true);
           console.error(`extract-book-questions page ${i + 1} error:`, pageErr);
-          if (mapped.status === 401 || mapped.status === 403 || mapped.status === 404 || mapped.status === 429) {
+          if (
+            mapped.status === 401 ||
+            mapped.status === 403 ||
+            mapped.status === 404 ||
+            mapped.status === 429 ||
+            (mapped.status === 504 && extracted.length === 0 && rawImages.length === 1)
+          ) {
             return res.status(mapped.status).json({ error: mapped.message, questions: extracted });
           }
           errors.push(`${i + 1}-sahifani tahlil qilishda xatolik: ${mapped.message}`);

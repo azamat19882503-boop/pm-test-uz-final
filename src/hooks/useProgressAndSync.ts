@@ -9,7 +9,11 @@ import type {
   Subject,
   UserProfile,
 } from '../types.ts';
-import { createQuestionReportInDb, persistSessionProgress } from '../lib/firebase.ts';
+import {
+  createQuestionReportInDb,
+  persistBatchedXpUpdate,
+  persistSessionProgress,
+} from '../lib/firebase.ts';
 import { computeNextStreak, getTodayDateKey } from '../lib/gamification.ts';
 import {
   computePrognosticScore,
@@ -33,6 +37,7 @@ import type { TelegramSession } from '../lib/telegramWebApp.ts';
 import type { ServerSubStatus } from './useAppAuth.ts';
 
 const LOCAL_STATE_KEY = 'pm_mentis_local_v1';
+const PROGRESS_WRITE_DEBOUNCE_MS = 20_000;
 
 export interface LocalProgress {
   xp: number;
@@ -90,8 +95,69 @@ export function useProgressAndSync({
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [syncedNoticeCount, setSyncedNoticeCount] = useState(0);
   const flushingRef = useRef(false);
+  const pendingXpWriteRef = useRef<number | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
+  const latestProfileRef = useRef<UserProfile | null>(userProfile);
+  latestProfileRef.current = userProfile;
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
 
   const currentUid = userProfile?.uid || 'guest';
+
+  const flushDebouncedProgress = useCallback(async () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pendingXp = pendingXpWriteRef.current;
+    const profile = latestProfileRef.current;
+    if (pendingXp === null || !profile || !onlineRef.current) return;
+    pendingXpWriteRef.current = null;
+    try {
+      await persistBatchedXpUpdate({
+        profile,
+        nextXp: pendingXp,
+        lastActiveDate: new Date().toISOString(),
+      });
+    } catch {
+      // Preserve pending XP for next debounce tick or session completion flush
+      if (pendingXpWriteRef.current === null || pendingXp > pendingXpWriteRef.current) {
+        pendingXpWriteRef.current = pendingXp;
+      }
+    }
+  }, []);
+
+  const scheduleDebouncedXpWrite = useCallback(
+    (nextXp: number) => {
+      pendingXpWriteRef.current = Math.max(pendingXpWriteRef.current ?? 0, nextXp);
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        void flushDebouncedProgress();
+      }, PROGRESS_WRITE_DEBOUNCE_MS);
+    },
+    [flushDebouncedProgress],
+  );
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushDebouncedProgress();
+      }
+    };
+    const handlePageHide = () => {
+      void flushDebouncedProgress();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      void flushDebouncedProgress();
+    };
+  }, [flushDebouncedProgress]);
 
   const updateEcoState = useCallback(
     (updater: (prev: EcosystemLocalState) => EcosystemLocalState) => {
@@ -242,7 +308,9 @@ export function useProgressAndSync({
           pendingReports: prev.pendingReports.filter((x) => !syncedReportIds.has(x.id)),
         }));
         setSyncedNoticeCount(syncedSessionIds.size + syncedReportIds.size);
-        await refreshPublicData(isAdmin);
+        if (syncedReportIds.size > 0 && isAdmin) {
+          await refreshPublicData(true);
+        }
       }
     } finally {
       flushingRef.current = false;
@@ -301,8 +369,18 @@ export function useProgressAndSync({
     const sessionId = `ses_${Date.now()}`;
 
     if (userProfile && online) {
+      // Cancel any pending debounced XP write since session persistence writes the authoritative total
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      const priorPendingXp = pendingXpWriteRef.current;
+      const baseXp =
+        priorPendingXp !== null ? Math.max(userProfile.xp, priorPendingXp) : userProfile.xp;
+      pendingXpWriteRef.current = null;
+
       try {
-        const nextXp = userProfile.xp + result.xpEarned;
+        const nextXp = baseXp + result.xpEarned;
         const nextStreak = computeNextStreak(userProfile.lastSessionDate, userProfile.streak);
         const nextBestStreak = Math.max(userProfile.bestStreak, nextStreak);
         const newlyEarnedOwl = !userProfile.goldenOwlEarned && nextStreak >= 7;
@@ -361,9 +439,13 @@ export function useProgressAndSync({
           wrongQuestionIds: nextWrongIds,
           completedQuestionIds: nextCompletedIds,
         });
-        await refreshPublicData(isAdmin);
+        // Cached leaderboard row is updated in-place by persistSessionProgress (0 extra reads)
         return;
       } catch {
+        // Restore any pending debounced Arena XP so it isn't lost on fallback
+        if (priorPendingXp !== null) {
+          pendingXpWriteRef.current = Math.max(pendingXpWriteRef.current ?? 0, priorPendingXp);
+        }
         // Queue for automatic retry if network dropped or stalled mid-session
       }
     }
@@ -469,7 +551,13 @@ export function useProgressAndSync({
     (earnedXp: number) => {
       if (earnedXp <= 0) return;
       if (userProfile) {
-        setUserProfile((prev) => (prev ? { ...prev, xp: prev.xp + earnedXp } : null));
+        setUserProfile((prev) => {
+          if (!prev) return null;
+          const nextXp = prev.xp + earnedXp;
+          // Batch & debounce Firestore write (once every 20s instead of every mini-game answer)
+          scheduleDebouncedXpWrite(nextXp);
+          return { ...prev, xp: nextXp };
+        });
       } else {
         setLocalProgress((prev) => {
           const next = { ...prev, xp: prev.xp + earnedXp };
@@ -482,7 +570,7 @@ export function useProgressAndSync({
         });
       }
     },
-    [userProfile, setUserProfile],
+    [userProfile, setUserProfile, scheduleDebouncedXpWrite],
   );
 
   const completedIds = userProfile ? userProfile.completedQuestionIds : localProgress.completedIds;
@@ -632,6 +720,7 @@ export function useProgressAndSync({
     handleCompleteSession,
     handleReportQuestion,
     handleAddArenaXp,
+    flushDebouncedProgress,
     displayedUserProfile,
     completedIds,
     dueErrorsCount,

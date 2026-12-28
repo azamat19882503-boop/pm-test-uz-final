@@ -312,6 +312,7 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
             activeView === 'session' ||
             activeView === 'analytics' ||
             activeView === 'arena' ||
+            activeView === 'ranking' ||
             activeView === 'parent' ||
             activeView === 'admin') && <ViewLoadingFallback />}
 
@@ -451,11 +452,15 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
               onOpenSubscription={onOpenSubscription}
             />
             <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
-              <PrintLibrarySection
-                questions={questions}
-                isPremium={isSubscriptionActive}
-                onOpenSubscription={onOpenSubscription}
-              />
+              {isWaitingForQuestions ? (
+                <ViewLoadingFallback />
+              ) : (
+                <PrintLibrarySection
+                  questions={questions}
+                  isPremium={isSubscriptionActive}
+                  onOpenSubscription={onOpenSubscription}
+                />
+              )}
             </div>
           </div>
         )}
