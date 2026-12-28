@@ -204,6 +204,7 @@ export async function handleUserTariffCallbackQuery(
       await callTelegramApi(botToken, 'sendMessage', {
         chat_id: tgId,
         text: buildPaymentDetailsText(plan, state),
+        parse_mode: 'HTML',
         reply_markup: {
           inline_keyboard: [
             [{ text: '🧾 Chek yuborish', callback_data: `receipt_info:${plan}` }],

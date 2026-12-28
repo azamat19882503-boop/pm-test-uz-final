@@ -249,7 +249,7 @@ function createDefaultAdminState(): AdminOperationalState {
       channelUsername: sanitizeString(process.env.TELEGRAM_CHANNEL_USERNAME || '@PM_Mentis_uz', 64),
       channelId: sanitizeString(process.env.TELEGRAM_CHANNEL_ID || '', 64),
       cardNumber: '',
-      cardHolder: '',
+      cardHolder: 'Nishanov Azamat',
       adminTelegramIds: sanitizeString(process.env.TELEGRAM_ADMIN_IDS || '', 200),
       systemClosed: false,
       autoCloseDate: '',
@@ -401,7 +401,8 @@ export function getPaymentCardNumber(state: AdminOperationalState): string {
 export function getPaymentCardHolder(state: AdminOperationalState): string {
   const fromEnv = sanitizeString(process.env.PAYMENT_CARD_HOLDER || '', 80);
   if (fromEnv) return fromEnv;
-  return sanitizeString(state.botConfig.cardHolder || '', 80);
+  const fromState = sanitizeString(state.botConfig.cardHolder || '', 80);
+  return fromState || 'Nishanov Azamat';
 }
 
 export function normalizeTelegramTarget(raw: string): string {

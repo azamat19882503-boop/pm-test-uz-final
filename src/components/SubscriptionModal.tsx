@@ -576,7 +576,7 @@ export function SubscriptionModal({
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs text-slate-600 truncate">
-                        {config.cardHolder || 'PM-Ustoz rasmiy karta'}
+                        {config.cardHolder || 'Nishanov Azamat'}
                       </span>
                       <button
                         type="button"

@@ -7,6 +7,7 @@ import {
   generateAccessCode,
   generateWebReferenceId,
   getAdminIdList,
+  getPaymentCardHolder,
   getPaymentCardNumber,
   isValidReceiptDataUrl,
   isValidSafeId,
@@ -200,7 +201,7 @@ export function registerAdminRoutes(app: Express): void {
       botUsername: state.botConfig.botUsername || '@PM_Mentis_bot',
       channelUsername: state.botConfig.channelUsername || '@PM_Mentis_uz',
       cardNumber: getPaymentCardNumber(state),
-      cardHolder: state.botConfig.cardHolder || '',
+      cardHolder: getPaymentCardHolder(state),
       discountCode: state.botConfig.discountCode || '',
       discountPercent: state.botConfig.discountPercent || 0,
       plans: (['30d', '90d', '180d'] as SubPlan[]).map((id) => ({

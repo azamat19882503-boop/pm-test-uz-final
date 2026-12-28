@@ -32,8 +32,8 @@ export const PLAN_DAYS_PAID: Record<PaidPlanId, PaidPlanDays> = {
 
 export const PLAN_LABELS_UZ: Record<PaidPlanId, string> = {
   '30d': '1 oylik obuna (30 kun)',
-  '90d': '3 oylik obuna (20% chegirma) (90 kun)',
-  '180d': 'Imtihongacha to‘liq paket (6 oy) (180 kun)',
+  '90d': '3 oylik obuna (90 kun, 20% chegirma)',
+  '180d': 'Imtihongacha to‘liq paket (6 oy / 180 kun)',
   '365d': 'Yillik — eng foydali (365 kun)',
 };
 
@@ -76,28 +76,38 @@ export function normalizePaidPlan(raw: string): PaidPlanId | null {
   return null;
 }
 
+function escapeTelegramHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function formatCardNumber(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return raw.trim();
+  return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
+}
+
 export function buildPaymentDetailsText(plan: SubPlan, state: AdminOperationalState): string {
-  const planLabel = getSubPlanLabel(plan);
+  const planLabel = escapeTelegramHtml(getSubPlanLabel(plan));
   const cardNumber = getPaymentCardNumber(state);
   const cardHolder = getPaymentCardHolder(state);
+  const formattedCard = escapeTelegramHtml(formatCardNumber(cardNumber));
+  const holderLabel = escapeTelegramHtml(cardHolder || 'Nishanov Azamat');
   const cardLines = cardNumber
     ? [
-        `💳 Karta raqami: ${cardNumber}`,
-        ...(cardHolder
-          ? [`👤 Karta egasi: ${cardHolder}`]
-          : ['👤 Karta egasi: administrator orqali aniqlashtiring']),
+        `💳 Karta raqami: <code>${formattedCard}</code>`,
+        `👤 Karta egasi: ${holderLabel}`,
       ]
     : [
         '💳 Karta raqami: hozircha sozlanmagan.',
-        ...(cardHolder ? [`👤 Karta egasi: ${cardHolder}`] : []),
+        ...(cardHolder ? [`👤 Karta egasi: ${holderLabel}`] : []),
         'Iltimos, administrator bilan bog‘laning.',
       ];
 
   return [
-    '💳 To‘lov ma’lumotlari',
+    '💳 <b>To‘lov ma’lumotlari</b>',
     '',
     `📦 Tanlangan tarif: ${planLabel}`,
-    `💰 To‘lov summasi: ${formatAmountUzs(PLAN_PRICES[plan])}`,
+    `💰 To‘lov summasi: <b>${escapeTelegramHtml(formatAmountUzs(PLAN_PRICES[plan]))}</b>`,
     ...cardLines,
     '',
     'To‘lovni amalga oshirgach, chek rasmini (skrinshotini) shu yerga rasm sifatida yuboring.',
