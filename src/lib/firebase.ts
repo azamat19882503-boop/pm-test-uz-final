@@ -24,7 +24,6 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   LeaderboardEntry,
   PublicActivity,
@@ -48,8 +47,51 @@ import {
   normalizeForCompare,
 } from './questionDedupe.ts';
 
+declare const __LOCAL_FIREBASE_CONFIG__:
+  | {
+      apiKey?: string;
+      authDomain?: string;
+      projectId?: string;
+      storageBucket?: string;
+      messagingSenderId?: string;
+      appId?: string;
+      firestoreDatabaseId?: string;
+    }
+  | undefined;
+
+const localFallback =
+  typeof __LOCAL_FIREBASE_CONFIG__ !== 'undefined' && __LOCAL_FIREBASE_CONFIG__
+    ? __LOCAL_FIREBASE_CONFIG__
+    : {};
+
+function readEnvOrFallback(envVal: string | undefined, fallbackVal: string | undefined): string {
+  const trimmed = typeof envVal === 'string' ? envVal.trim() : '';
+  return trimmed || (typeof fallbackVal === 'string' ? fallbackVal.trim() : '');
+}
+
+const firebaseConfig = {
+  apiKey: readEnvOrFallback(import.meta.env.VITE_FIREBASE_API_KEY, localFallback.apiKey),
+  authDomain: readEnvOrFallback(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN, localFallback.authDomain),
+  projectId: readEnvOrFallback(import.meta.env.VITE_FIREBASE_PROJECT_ID, localFallback.projectId),
+  storageBucket: readEnvOrFallback(
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+    localFallback.storageBucket,
+  ),
+  messagingSenderId: readEnvOrFallback(
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    localFallback.messagingSenderId,
+  ),
+  appId: readEnvOrFallback(import.meta.env.VITE_FIREBASE_APP_ID, localFallback.appId),
+  firestoreDatabaseId: readEnvOrFallback(
+    import.meta.env.VITE_FIREBASE_DATABASE_ID,
+    localFallback.firestoreDatabaseId,
+  ),
+};
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = firebaseConfig.firestoreDatabaseId
+  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 
 const googleProvider = new GoogleAuthProvider();
