@@ -39,23 +39,32 @@ interface PendingTelegramLogin {
 
 const TELEGRAM_LOGIN_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_TG_LOGINS = 200;
-const pendingTelegramLogins = new Map<string, PendingTelegramLogin>();
 
 const INACTIVE_THRESHOLD_MS = 48 * 60 * 60 * 1000;
 const REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const lastInactiveReminderSentMap = new Map<string, number>();
 
-function prunePendingTelegramLogins(): void {
+function prunePendingTelegramLogins(state: AdminOperationalState): boolean {
   const now = Date.now();
-  for (const [key, entry] of pendingTelegramLogins.entries()) {
-    if (entry.expiresAt <= now) pendingTelegramLogins.delete(key);
+  let changed = false;
+  const store = state.pendingTelegramLogins;
+  for (const [key, entry] of Object.entries(store)) {
+    if (!entry || entry.expiresAt <= now) {
+      delete store[key];
+      changed = true;
+    }
   }
-  if (pendingTelegramLogins.size > MAX_PENDING_TG_LOGINS) {
-    const oldest = Array.from(pendingTelegramLogins.entries())
+  const entries = Object.entries(store);
+  if (entries.length > MAX_PENDING_TG_LOGINS) {
+    const oldest = entries
       .sort((a, b) => a[1].createdAt - b[1].createdAt)
-      .slice(0, pendingTelegramLogins.size - MAX_PENDING_TG_LOGINS);
-    for (const [key] of oldest) pendingTelegramLogins.delete(key);
+      .slice(0, entries.length - MAX_PENDING_TG_LOGINS);
+    for (const [key] of oldest) {
+      delete store[key];
+      changed = true;
+    }
   }
+  return changed;
 }
 
 function getConfiguredTelegramTokens(): string[] {
@@ -161,6 +170,7 @@ function buildTelegramSessionPayload(user: VerifiedTelegramUser, state: AdminOpe
 
 function sanitizeBotHandle(raw: string, fallback = 'PM_Test_uz_bot'): string {
   const cleaned = raw.trim().replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
+  if (!cleaned || cleaned === 'PM_Mentis_obuna_bot') return fallback;
   return cleaned.length >= 4 ? cleaned : fallback;
 }
 
@@ -170,9 +180,10 @@ function approvePendingTelegramLogin(
 ): boolean {
   const match = rawStartText.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+login_([a-f0-9]{16,32})\b/i);
   if (!match || !from?.id) return false;
-  prunePendingTelegramLogins();
+  const state = loadAdminState();
+  prunePendingTelegramLogins(state);
   const token = match[1].toLowerCase();
-  const entry = pendingTelegramLogins.get(token);
+  const entry = state.pendingTelegramLogins[token];
   if (!entry || entry.expiresAt <= Date.now()) return false;
   const tgId = String(from.id).replace(/[^\d]/g, '');
   if (!/^\d{5,20}$/.test(tgId)) return false;
@@ -185,6 +196,7 @@ function approvePendingTelegramLogin(
     .replace(/[^A-Za-z0-9_]/g, '');
   entry.status = 'approved';
   entry.user = { telegramId: tgId, displayName, username };
+  flushPersistAdminState();
   return true;
 }
 
@@ -1227,21 +1239,29 @@ export function registerTelegramBotRoutes(app: Express): void {
 
   // Quick Telegram Bot deep-link login (for web browser users without password/phone)
   app.post('/api/auth/telegram-login/start', (_req: Request, res: Response) => {
-    prunePendingTelegramLogins();
     const state = loadAdminState();
+    prunePendingTelegramLogins(state);
     const botTokens = getConfiguredTelegramTokens();
+    const envHandle =
+      process.env.TELEGRAM_LOGIN_BOT_USERNAME ||
+      ((process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()
+        ? process.env.TELEGRAM_SUB_BOT_USERNAME || process.env.TELEGRAM_BOT_USERNAME
+        : process.env.TELEGRAM_BOT_USERNAME || process.env.TELEGRAM_SUB_BOT_USERNAME) ||
+      '';
     const preferredHandle = sanitizeBotHandle(
-      (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()
-        ? state.botConfig.subBotUsername || state.botConfig.botUsername
-        : state.botConfig.botUsername || state.botConfig.subBotUsername,
+      envHandle.trim() ||
+        ((process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()
+          ? state.botConfig.subBotUsername || state.botConfig.botUsername
+          : state.botConfig.botUsername || state.botConfig.subBotUsername),
     );
     const token = crypto.randomBytes(12).toString('hex');
     const now = Date.now();
-    pendingTelegramLogins.set(token, {
+    state.pendingTelegramLogins[token] = {
       status: 'pending',
       createdAt: now,
       expiresAt: now + TELEGRAM_LOGIN_TTL_MS,
-    });
+    };
+    flushPersistAdminState();
     return res.json({
       ok: true,
       token,
@@ -1253,21 +1273,25 @@ export function registerTelegramBotRoutes(app: Express): void {
   });
 
   app.get('/api/auth/telegram-login/status/:token', (req: Request, res: Response) => {
-    prunePendingTelegramLogins();
+    const state = loadAdminState();
+    const pruned = prunePendingTelegramLogins(state);
     const token = sanitizeString(req.params.token, 40).toLowerCase();
     if (!/^[a-f0-9]{16,32}$/.test(token)) {
+      if (pruned) flushPersistAdminState();
       return res.status(400).json({ ok: false, error: 'Token noto‘g‘ri.' });
     }
-    const entry = pendingTelegramLogins.get(token);
+    const entry = state.pendingTelegramLogins[token];
     if (!entry || entry.expiresAt <= Date.now()) {
+      if (pruned) flushPersistAdminState();
       return res.json({ ok: true, status: 'expired' });
     }
     if (entry.status !== 'approved' || !entry.user) {
+      if (pruned) flushPersistAdminState();
       return res.json({ ok: true, status: 'pending' });
     }
     // Single-use login token consumed immediately
-    pendingTelegramLogins.delete(token);
-    const state = loadAdminState();
+    delete state.pendingTelegramLogins[token];
+    flushPersistAdminState();
     const sessionUser = buildTelegramSessionPayload(entry.user, state);
     return res.json({ ok: true, status: 'approved', user: sessionUser });
   });

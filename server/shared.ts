@@ -132,6 +132,18 @@ export interface BotDisplayConfig {
   dailyQuizTime: string;
 }
 
+export interface PendingTelegramLoginRecord {
+  status: 'pending' | 'approved';
+  createdAt: number;
+  expiresAt: number;
+  user?: {
+    telegramId: string;
+    displayName: string;
+    username: string;
+    photoUrl?: string;
+  };
+}
+
 export interface AdminOperationalState {
   trafficEvents: TrafficEvent[];
   visitors: Record<string, VisitorRecord>;
@@ -140,6 +152,7 @@ export interface AdminOperationalState {
   subscribers: Record<string, TelegramSubscriberRecord>;
   pendingApprovals: Record<string, PendingApprovalRecord>;
   telegramLinks: Record<string, TelegramLinkRecord>;
+  pendingTelegramLogins: Record<string, PendingTelegramLoginRecord>;
   olympiad: OlympiadState;
   marketingStats: {
     dailyQuizzesSent: number;
@@ -216,6 +229,7 @@ function createDefaultAdminState(): AdminOperationalState {
     subscribers: {},
     pendingApprovals: {},
     telegramLinks: {},
+    pendingTelegramLogins: {},
     olympiad: {
       isOpen: false,
       title: 'Respublika PM Olimpiadasi',
@@ -269,6 +283,10 @@ export function loadAdminState(): AdminOperationalState {
         telegramLinks:
           parsed.telegramLinks && typeof parsed.telegramLinks === 'object'
             ? parsed.telegramLinks
+            : {},
+        pendingTelegramLogins:
+          parsed.pendingTelegramLogins && typeof parsed.pendingTelegramLogins === 'object'
+            ? parsed.pendingTelegramLogins
             : {},
         olympiad: { ...def.olympiad, ...(parsed.olympiad || {}) },
         marketingStats: { ...def.marketingStats, ...(parsed.marketingStats || {}) },

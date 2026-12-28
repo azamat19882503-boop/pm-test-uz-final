@@ -3,6 +3,9 @@ import fs from 'fs';
 
 const ADMIN_STATE_FILE = '/tmp/pm_mentis_admin_state.json';
 const MAX_BODY_BYTES = 1_048_576; // 1 MB cap for Telegram Update payloads
+const TELEGRAM_LOGIN_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_TG_LOGINS = 200;
+const DEFAULT_LOGIN_BOT_HANDLE = 'PM_Test_uz_bot';
 
 type SubPlan = '1d' | '30d' | '90d' | '180d' | '365d' | 'unlimited';
 type PaidPlanId = '30d' | '90d' | '180d' | '365d';
@@ -87,6 +90,10 @@ function loadState(): Record<string, any> {
           parsed.pendingApprovals && typeof parsed.pendingApprovals === 'object' ? parsed.pendingApprovals : {};
         parsed.telegramLinks =
           parsed.telegramLinks && typeof parsed.telegramLinks === 'object' ? parsed.telegramLinks : {};
+        parsed.pendingTelegramLogins =
+          parsed.pendingTelegramLogins && typeof parsed.pendingTelegramLogins === 'object'
+            ? parsed.pendingTelegramLogins
+            : {};
         parsed.botConfig = parsed.botConfig && typeof parsed.botConfig === 'object' ? parsed.botConfig : {};
         return parsed;
       }
@@ -102,6 +109,7 @@ function loadState(): Record<string, any> {
     subscribers: {},
     pendingApprovals: {},
     telegramLinks: {},
+    pendingTelegramLogins: {},
     botConfig: {},
   };
 }
@@ -302,12 +310,405 @@ async function parseBody(req: any): Promise<Record<string, any> | null> {
   return candidate as Record<string, any>;
 }
 
+function getConfiguredTelegramTokens(): string[] {
+  return [
+    (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim(),
+    (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+  ].filter((t, i, arr) => t.length > 0 && arr.indexOf(t) === i);
+}
+
+function sanitizeBotHandle(raw: unknown, fallback = DEFAULT_LOGIN_BOT_HANDLE): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
+  if (!cleaned || cleaned === 'PM_Mentis_obuna_bot') return fallback;
+  return cleaned.length >= 4 ? cleaned : fallback;
+}
+
+function resolveLoginBotHandle(state: Record<string, any>): string {
+  const fromEnv =
+    process.env.TELEGRAM_LOGIN_BOT_USERNAME ||
+    ((process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()
+      ? process.env.TELEGRAM_SUB_BOT_USERNAME || process.env.TELEGRAM_BOT_USERNAME
+      : process.env.TELEGRAM_BOT_USERNAME || process.env.TELEGRAM_SUB_BOT_USERNAME) ||
+    '';
+  if (fromEnv.trim()) return sanitizeBotHandle(fromEnv);
+  const fromState = (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()
+    ? state.botConfig?.subBotUsername || state.botConfig?.botUsername
+    : state.botConfig?.botUsername || state.botConfig?.subBotUsername;
+  return sanitizeBotHandle(fromState);
+}
+
+function resolveOriginFromHeaders(headers: Record<string, unknown> | undefined): string {
+  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl.startsWith('https://')) return envUrl;
+  const vercelUrl = (process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
+  const fwdHostRaw = headers?.['x-forwarded-host'];
+  const hostRaw = headers?.host;
+  const fwdHost = Array.isArray(fwdHostRaw) ? fwdHostRaw[0] : fwdHostRaw;
+  const hostHeader = Array.isArray(hostRaw) ? hostRaw[0] : hostRaw;
+  const host =
+    (typeof fwdHost === 'string' ? fwdHost.split(',')[0].trim() : '') ||
+    (typeof hostHeader === 'string' ? hostHeader.trim() : '') ||
+    vercelUrl;
+  if (host && !host.includes('localhost') && !host.includes('127.0.0.1')) {
+    return `https://${host}`;
+  }
+  return '';
+}
+
+function prunePendingTelegramLogins(state: Record<string, any>): boolean {
+  const store: Record<string, any> =
+    state.pendingTelegramLogins && typeof state.pendingTelegramLogins === 'object'
+      ? state.pendingTelegramLogins
+      : {};
+  state.pendingTelegramLogins = store;
+  const now = Date.now();
+  let changed = false;
+  for (const [key, entry] of Object.entries(store)) {
+    if (!entry || typeof entry !== 'object' || Number(entry.expiresAt) <= now) {
+      delete store[key];
+      changed = true;
+    }
+  }
+  const entries = Object.entries(store);
+  if (entries.length > MAX_PENDING_TG_LOGINS) {
+    const oldest = entries
+      .sort((a, b) => Number(a[1]?.createdAt || 0) - Number(b[1]?.createdAt || 0))
+      .slice(0, entries.length - MAX_PENDING_TG_LOGINS);
+    for (const [key] of oldest) {
+      delete store[key];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function syncExpiredSubscribers(state: Record<string, any>): boolean {
+  const now = Date.now();
+  let changed = false;
+  for (const sub of Object.values(state.subscribers) as Array<any>) {
+    if (sub && sub.status === 'active' && sub.expiresAt !== null && sub.expiresAt <= now) {
+      sub.status = 'expired';
+      sub.updatedAt = now;
+      changed = true;
+    }
+  }
+  for (const appr of Object.values(state.pendingApprovals) as Array<any>) {
+    if (
+      appr &&
+      appr.status === 'approved' &&
+      appr.isPremium &&
+      appr.subscriptionEndDate !== null &&
+      appr.subscriptionEndDate <= now
+    ) {
+      appr.isPremium = false;
+      appr.updatedAt = now;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+interface VerifiedTelegramUser {
+  telegramId: string;
+  displayName: string;
+  username: string;
+  photoUrl?: string;
+}
+
+function buildTelegramSessionPayload(user: VerifiedTelegramUser, state: Record<string, any>) {
+  if (syncExpiredSubscribers(state)) {
+    saveState(state);
+  }
+  const sub = state.subscribers[user.telegramId];
+  const now = Date.now();
+  const isPro = Boolean(sub && sub.status === 'active' && (sub.expiresAt === null || sub.expiresAt > now));
+  return {
+    telegramId: user.telegramId,
+    displayName: user.displayName,
+    username: user.username || sub?.username || '',
+    photoUrl: user.photoUrl,
+    isPro,
+    proExpiresAt: isPro && sub ? sub.expiresAt : null,
+    plan: isPro ? ('pro' as const) : ('start' as const),
+    accessCode: sub?.accessCode || undefined,
+    verified: true,
+    signedInAt: now,
+  };
+}
+
+function verifyTelegramWebAppInitData(
+  initData: string,
+  botTokens: string[],
+): VerifiedTelegramUser | null {
+  if (!initData || initData.length > 4096 || botTokens.length === 0) return null;
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(initData);
+  } catch {
+    return null;
+  }
+  const hashHex = (params.get('hash') || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(hashHex)) return null;
+
+  const authDateRaw = Number(params.get('auth_date') || '0');
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !Number.isFinite(authDateRaw) ||
+    authDateRaw <= 0 ||
+    nowSec - authDateRaw > 7 * 86400 ||
+    authDateRaw - nowSec > 300
+  ) {
+    return null;
+  }
+
+  const pairs: string[] = [];
+  params.forEach((value, key) => {
+    if (key === 'hash') return;
+    pairs.push(`${key}=${value}`);
+  });
+  pairs.sort();
+  const dataCheckString = pairs.join('\n');
+
+  const providedHash = Buffer.from(hashHex, 'hex');
+  let valid = false;
+  for (const token of botTokens) {
+    const secretKey = crypto.createHmac('sha256', 'WebAppData').update(token).digest();
+    const expectedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest();
+    if (providedHash.length === expectedHash.length && crypto.timingSafeEqual(providedHash, expectedHash)) {
+      valid = true;
+      break;
+    }
+  }
+  if (!valid) return null;
+
+  const userRaw = params.get('user');
+  if (!userRaw) return null;
+  try {
+    const parsed = JSON.parse(userRaw) as {
+      id?: number | string;
+      first_name?: string;
+      last_name?: string;
+      username?: string;
+      photo_url?: string;
+    };
+    const tgId = String(parsed.id ?? '').replace(/[^\d]/g, '');
+    if (!/^\d{5,20}$/.test(tgId)) return null;
+    const displayName =
+      sanitizeString([parsed.first_name, parsed.last_name].filter(Boolean).join(' '), 80) ||
+      sanitizeString(parsed.username || '', 40) ||
+      `O‘quvchi ${tgId.slice(-4)}`;
+    const username = sanitizeString(parsed.username || '', 40)
+      .replace(/^@+/, '')
+      .replace(/[^A-Za-z0-9_]/g, '');
+    const photoUrl =
+      typeof parsed.photo_url === 'string' && /^https:\/\//i.test(parsed.photo_url)
+        ? parsed.photo_url.slice(0, 300)
+        : undefined;
+    return { telegramId: tgId, displayName, username, photoUrl };
+  } catch {
+    return null;
+  }
+}
+
+function approvePendingTelegramLogin(
+  rawStartText: string,
+  from: { id?: number | string; first_name?: string; last_name?: string; username?: string } | undefined,
+  state: Record<string, any>,
+): boolean {
+  const match = rawStartText.match(/^\/start(?:@[A-Za-z0-9_]+)?\s+login_([a-f0-9]{16,32})\b/i);
+  if (!match || !from?.id) return false;
+  prunePendingTelegramLogins(state);
+  const token = match[1].toLowerCase();
+  const entry = state.pendingTelegramLogins[token];
+  if (!entry || Number(entry.expiresAt) <= Date.now()) return false;
+  const tgId = String(from.id).replace(/[^\d]/g, '');
+  if (!/^\d{5,20}$/.test(tgId)) return false;
+  const displayName =
+    sanitizeString([from.first_name, from.last_name].filter(Boolean).join(' '), 80) ||
+    sanitizeString(from.username || '', 40) ||
+    `O‘quvchi ${tgId.slice(-4)}`;
+  const username = sanitizeString(from.username || '', 40)
+    .replace(/^@+/, '')
+    .replace(/[^A-Za-z0-9_]/g, '');
+  entry.status = 'approved';
+  entry.user = { telegramId: tgId, displayName, username };
+  saveState(state);
+  return true;
+}
+
+function resolveAuthRoute(req: any): string | null {
+  const qRaw = req?.query?.__authRoute;
+  const qVal = Array.isArray(qRaw) ? qRaw[0] : qRaw;
+  if (typeof qVal === 'string' && qVal.trim().length > 0) {
+    return qVal.trim().replace(/^\/+|\/+$/g, '');
+  }
+  const rawUrl = typeof req?.url === 'string' ? req.url : '';
+  if (!rawUrl) return null;
+  const pathname = rawUrl.split('?')[0] || '';
+  const match = pathname.match(/^\/api\/auth\/(.+?)\/?$/);
+  if (match && match[1]) return match[1];
+  return null;
+}
+
+async function handleAuthRoute(req: any, res: any, authRoute: string): Promise<any> {
+  const method = String(req?.method || 'GET').toUpperCase();
+
+  // POST /api/auth/telegram-login/start
+  if (authRoute === 'telegram-login/start') {
+    if (method !== 'POST') {
+      if (typeof res.setHeader === 'function') res.setHeader('Allow', 'POST');
+      return sendJson(res, 405, { ok: false, error: 'Method not allowed. Use POST.' });
+    }
+    try {
+      const state = loadState();
+      prunePendingTelegramLogins(state);
+      const botTokens = getConfiguredTelegramTokens();
+      const preferredHandle = resolveLoginBotHandle(state);
+      const token = crypto.randomBytes(12).toString('hex');
+      const now = Date.now();
+      state.pendingTelegramLogins[token] = {
+        status: 'pending',
+        createdAt: now,
+        expiresAt: now + TELEGRAM_LOGIN_TTL_MS,
+      };
+      saveState(state);
+      return sendJson(res, 200, {
+        ok: true,
+        token,
+        configured: botTokens.length > 0,
+        botUsername: `@${preferredHandle}`,
+        botUrl: `https://t.me/${preferredHandle}?start=login_${token}`,
+        expiresInSeconds: Math.round(TELEGRAM_LOGIN_TTL_MS / 1000),
+      });
+    } catch (err) {
+      console.error('/api/auth/telegram-login/start error:', err);
+      return sendJson(res, 500, {
+        ok: false,
+        error: 'Telegram kirish sessiyasini yaratishda server xatosi yuz berdi.',
+      });
+    }
+  }
+
+  // GET /api/auth/telegram-login/status/:token
+  const statusMatch = authRoute.match(/^telegram-login\/status\/([^/]+)$/);
+  if (statusMatch) {
+    if (method !== 'GET') {
+      if (typeof res.setHeader === 'function') res.setHeader('Allow', 'GET');
+      return sendJson(res, 405, { ok: false, error: 'Method not allowed. Use GET.' });
+    }
+    const token = sanitizeString(decodeURIComponent(statusMatch[1]), 40).toLowerCase();
+    if (!/^[a-f0-9]{16,32}$/.test(token)) {
+      return sendJson(res, 400, { ok: false, error: 'Token noto‘g‘ri.' });
+    }
+    const state = loadState();
+    const pruned = prunePendingTelegramLogins(state);
+    const entry = state.pendingTelegramLogins[token];
+    if (!entry || Number(entry.expiresAt) <= Date.now()) {
+      if (pruned) saveState(state);
+      return sendJson(res, 200, { ok: true, status: 'expired' });
+    }
+    if (entry.status !== 'approved' || !entry.user) {
+      if (pruned) saveState(state);
+      return sendJson(res, 200, { ok: true, status: 'pending' });
+    }
+    delete state.pendingTelegramLogins[token];
+    saveState(state);
+    const sessionUser = buildTelegramSessionPayload(entry.user, state);
+    return sendJson(res, 200, { ok: true, status: 'approved', user: sessionUser });
+  }
+
+  // POST /api/auth/telegram-code
+  if (authRoute === 'telegram-code') {
+    if (method !== 'POST') {
+      if (typeof res.setHeader === 'function') res.setHeader('Allow', 'POST');
+      return sendJson(res, 405, { ok: false, error: 'Method not allowed. Use POST.' });
+    }
+    let body: Record<string, any> | null = null;
+    try {
+      body = await parseBody(req);
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'Invalid JSON body.' });
+    }
+    const rawCode = sanitizeString(body?.code, 20).toUpperCase().replace(/\s+/g, '');
+    if (!/^PM-[A-Z0-9]{4,8}$/.test(rawCode)) {
+      return sendJson(res, 400, { ok: false, error: 'Kirish kodi PM-XXXXXX formatida bo‘lishi kerak.' });
+    }
+    const state = loadState();
+    if (syncExpiredSubscribers(state)) saveState(state);
+    const matched = (Object.values(state.subscribers) as Array<any>).find(
+      (s) => s && typeof s.accessCode === 'string' && s.accessCode.toUpperCase() === rawCode,
+    );
+    if (!matched) {
+      return sendJson(res, 404, {
+        ok: false,
+        error: 'Bunday kirish kodi topilmadi. Kodni tekshirib qayta kiriting.',
+      });
+    }
+    if (matched.status === 'blocked') {
+      return sendJson(res, 403, {
+        ok: false,
+        error: 'Bu akkaunt vaqtincha bloklangan. Administrator bilan bog‘laning.',
+      });
+    }
+    const sessionUser = buildTelegramSessionPayload(
+      {
+        telegramId: matched.telegramId,
+        displayName: matched.fullName,
+        username: matched.username || '',
+      },
+      state,
+    );
+    return sendJson(res, 200, { ok: true, user: sessionUser });
+  }
+
+  // POST /api/auth/telegram-webapp
+  if (authRoute === 'telegram-webapp') {
+    if (method !== 'POST') {
+      if (typeof res.setHeader === 'function') res.setHeader('Allow', 'POST');
+      return sendJson(res, 405, { ok: false, error: 'Method not allowed. Use POST.' });
+    }
+    const botTokens = getConfiguredTelegramTokens();
+    if (botTokens.length === 0) {
+      return sendJson(res, 503, {
+        ok: false,
+        configured: false,
+        error: 'Telegram bot token serverda sozlanmagan.',
+      });
+    }
+    let body: Record<string, any> | null = null;
+    try {
+      body = await parseBody(req);
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'Invalid JSON body.' });
+    }
+    const initData = typeof body?.initData === 'string' ? body.initData : '';
+    const verified = verifyTelegramWebAppInitData(initData, botTokens);
+    if (!verified) {
+      return sendJson(res, 401, {
+        ok: false,
+        configured: true,
+        error: 'Telegram ma’lumotlarini tasdiqlab bo‘lmadi. Ilovani botdan qaytadan oching.',
+      });
+    }
+    const state = loadState();
+    const sessionUser = buildTelegramSessionPayload(verified, state);
+    return sendJson(res, 200, { ok: true, user: sessionUser });
+  }
+
+  return sendJson(res, 404, { ok: false, error: `Noma’lum auth yo‘li: /api/auth/${authRoute}` });
+}
+
 /**
- * Self-contained Vercel Serverless Function for `/api/telegram-webhook`.
+ * Self-contained Vercel Serverless Function for `/api/telegram-webhook` (and rewritten `/api/auth/*`).
  * Handles:
+ * - Auth routes (`/api/auth/telegram-login/start`, `/status/:token`, `/telegram-code`, `/telegram-webapp`)
  * - GET health check -> `{ ok: true, status: 'Telegram webhook is working!' }`
  * - POST Telegram updates:
- *   - `/start` (regular start & `sub_<uid>_<plan>` deep links)
+ *   - `/start` (regular start, `login_<token>` deep links, & `sub_<uid>_<plan>` deep links)
  *   - Contact sharing (`message.contact`, verified as caller's own contact)
  *   - 3 subscription tariff buttons (`plan:30d`, `plan:90d`, `plan:180d`) + `show_plans`
  *   - Payment receipt photo (`message.photo`) forwarded to admins with inline buttons
@@ -317,6 +718,11 @@ export default async function handler(req: any, res: any): Promise<any> {
   if (typeof res.setHeader === 'function') {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
+  }
+
+  const authRoute = resolveAuthRoute(req);
+  if (authRoute !== null) {
+    return handleAuthRoute(req, res, authRoute);
   }
 
   const method = String(req?.method || 'GET').toUpperCase();
@@ -348,7 +754,7 @@ export default async function handler(req: any, res: any): Promise<any> {
     return sendJson(res, 400, { ok: false, error: 'Telegram update object is required.' });
   }
 
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim();
+  const botToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const state = loadState();
 
   try {
@@ -775,6 +1181,8 @@ export default async function handler(req: any, res: any): Promise<any> {
         }
       }
 
+      const loginApproved = approvePendingTelegramLogin(rawText, msg.from, state);
+
       if (!state.subscribers[tgId]) {
         state.subscribers[tgId] = {
           telegramId: tgId,
@@ -792,6 +1200,23 @@ export default async function handler(req: any, res: any): Promise<any> {
           discountEligible: true,
         };
         saveState(state);
+      }
+
+      if (loginApproved) {
+        const webAppUrl = resolveOriginFromHeaders(req?.headers);
+        await callTelegramApi(botToken, 'sendMessage', {
+          chat_id: tgId,
+          text: webAppUrl
+            ? `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz yoki quyidagi tugma orqali PM-Ustoz ilovasini shu yerning o‘zida ochishingiz mumkin!`
+            : `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz mumkin.`,
+          ...(webAppUrl
+            ? {
+                reply_markup: {
+                  inline_keyboard: [[{ text: 'PM-Ustoz saytini ochish', web_app: { url: webAppUrl } }]],
+                },
+              }
+            : {}),
+        }).catch(() => undefined);
       }
 
       if (state.subscribers[tgId]?.contact) {

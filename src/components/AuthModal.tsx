@@ -29,6 +29,7 @@ export function AuthModal({
   const [step, setStep] = useState<'main' | 'waiting_bot' | 'code'>('main');
   const [startingBot, setStartingBot] = useState(false);
   const [botUsername, setBotUsername] = useState('@PM_Test_uz_bot');
+  const [botUrl, setBotUrl] = useState('https://t.me/PM_Test_uz_bot');
   const [botConfigured, setBotConfigured] = useState(true);
   const [loginToken, setLoginToken] = useState('');
   const [accessCode, setAccessCode] = useState('');
@@ -66,6 +67,7 @@ export function AuthModal({
     setSubmittingCode(false);
     setGoogleLoading(false);
     setLoginToken('');
+    setBotUrl('https://t.me/PM_Test_uz_bot');
     titleTapCountRef.current = 0;
     try {
       setShowAdminGoogle(new URLSearchParams(window.location.search).get('admin') === 'true');
@@ -93,8 +95,22 @@ export function AuthModal({
     const checkStatus = async () => {
       try {
         const res = await fetch(`/api/auth/telegram-login/status/${encodeURIComponent(loginToken)}`);
-        const data = await res.json().catch(() => null);
-        if (stopped || !data || !res.ok) return;
+        const rawText = await res.text();
+        let data: any = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = null;
+        }
+        if (stopped) return;
+        if (!res.ok || !data) {
+          console.error('[AuthModal] Telegram login status error:', {
+            status: res.status,
+            statusText: res.statusText,
+            body: data ?? rawText,
+          });
+          return;
+        }
         if (data.status === 'approved' && data.user) {
           stopPolling();
           setSuccessMsg(`Xush kelibsiz, ${data.user.displayName}!`);
@@ -105,8 +121,8 @@ export function AuthModal({
           setLocalError('Tasdiqlash muddati tugadi. Qayta urinib ko‘ring.');
           setStep('main');
         }
-      } catch {
-        // Retry quietly on transient network hiccup
+      } catch (err) {
+        console.error('[AuthModal] Telegram login status network error:', err);
       }
     };
 
@@ -131,8 +147,19 @@ export function AuthModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });
-      const data = await res.json().catch(() => ({}));
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
       if (!res.ok || !data?.token || !data?.botUrl) {
+        console.error('[AuthModal] /api/auth/telegram-login/start failed:', {
+          status: res.status,
+          statusText: res.statusText,
+          body: data ?? rawText,
+        });
         setLocalError(data?.error || 'Telegram kirishini boshlashda xatolik yuz berdi.');
         return;
       }
@@ -141,9 +168,15 @@ export function AuthModal({
       setBotUsername(
         rawBotName && rawBotName !== '@PM_Mentis_obuna_bot' ? rawBotName : '@PM_Test_uz_bot',
       );
+      const safeUrl =
+        typeof data.botUrl === 'string' && /^https:\/\/t\.me\/[A-Za-z0-9_]+(\?start=[A-Za-z0-9_-]+)?$/.test(data.botUrl)
+          ? data.botUrl
+          : 'https://t.me/PM_Test_uz_bot';
+      setBotUrl(safeUrl);
       setBotConfigured(Boolean(data.configured));
       setStep('waiting_bot');
-    } catch {
+    } catch (err) {
+      console.error('[AuthModal] /api/auth/telegram-login/start network error:', err);
       setLocalError('Server bilan bog‘lanishda xatolik. Birozdan keyin qayta urinib ko‘ring.');
     } finally {
       setStartingBot(false);
@@ -165,15 +198,27 @@ export function AuthModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code: normalized }),
       });
-      const data = await res.json().catch(() => ({}));
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
       if (!res.ok || !data?.user) {
+        console.error('[AuthModal] /api/auth/telegram-code failed:', {
+          status: res.status,
+          statusText: res.statusText,
+          body: data ?? rawText,
+        });
         setLocalError(data?.error || 'Kod tasdiqlanmadi.');
         return;
       }
       setSuccessMsg(`Xush kelibsiz, ${data.user.displayName}!`);
       onTelegramSession(data.user as TelegramSession);
       window.setTimeout(() => onClose(), 500);
-    } catch {
+    } catch (err) {
+      console.error('[AuthModal] /api/auth/telegram-code network error:', err);
       setLocalError('Server bilan bog‘lanishda xatolik.');
     } finally {
       setSubmittingCode(false);
@@ -280,7 +325,7 @@ export function AuthModal({
               )}
 
               <a
-                href="https://t.me/PM_Test_uz_bot"
+                href={botUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full h-12 rounded-2xl bg-[#0088CC] hover:bg-[#0077B3] text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors shadow-[0_10px_22px_-12px_rgba(0,136,204,0.8)]"
