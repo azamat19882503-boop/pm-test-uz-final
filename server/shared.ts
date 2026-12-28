@@ -261,12 +261,16 @@ function createDefaultAdminState(): AdminOperationalState {
 }
 
 let cachedAdminState: AdminOperationalState | null = null;
+let cachedStateMtimeMs = 0;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function loadAdminState(): AdminOperationalState {
-  if (cachedAdminState) return cachedAdminState;
   try {
     if (fs.existsSync(ADMIN_STATE_FILE)) {
+      const stat = fs.statSync(ADMIN_STATE_FILE);
+      if (cachedAdminState && stat.mtimeMs <= cachedStateMtimeMs) {
+        return cachedAdminState;
+      }
       const raw = fs.readFileSync(ADMIN_STATE_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<AdminOperationalState>;
       const def = createDefaultAdminState();
@@ -292,11 +296,13 @@ export function loadAdminState(): AdminOperationalState {
         marketingStats: { ...def.marketingStats, ...(parsed.marketingStats || {}) },
         botConfig: { ...def.botConfig, ...(parsed.botConfig || {}) },
       };
+      cachedStateMtimeMs = stat.mtimeMs;
       return cachedAdminState;
     }
   } catch (err) {
     console.warn('Could not load admin operational state:', err);
   }
+  if (cachedAdminState) return cachedAdminState;
   cachedAdminState = createDefaultAdminState();
   return cachedAdminState;
 }
@@ -311,12 +317,21 @@ export function flushPersistAdminState(): void {
     const tmpPath = `${ADMIN_STATE_FILE}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(cachedAdminState), 'utf8');
     fs.renameSync(tmpPath, ADMIN_STATE_FILE);
+    try {
+      cachedStateMtimeMs = fs.statSync(ADMIN_STATE_FILE).mtimeMs;
+    } catch {
+      cachedStateMtimeMs = Date.now();
+    }
   } catch (err) {
     console.warn('Could not persist admin operational state:', err);
   }
 }
 
 export function schedulePersistAdminState(): void {
+  if (process.env.VERCEL) {
+    flushPersistAdminState();
+    return;
+  }
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     flushPersistAdminState();

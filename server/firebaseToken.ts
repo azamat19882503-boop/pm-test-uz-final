@@ -15,6 +15,11 @@ let cachedProjectId: string | null = null;
 
 function getFirebaseProjectId(): string {
   if (cachedProjectId !== null) return cachedProjectId;
+  const fromEnv = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  if (fromEnv) {
+    cachedProjectId = fromEnv;
+    return cachedProjectId;
+  }
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     const raw = fs.readFileSync(configPath, 'utf8');

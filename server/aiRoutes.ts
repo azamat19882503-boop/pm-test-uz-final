@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { createRateLimiter, sanitizeString } from './shared.ts';
+import { createRateLimiter, sanitizeString } from './shared.js';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,

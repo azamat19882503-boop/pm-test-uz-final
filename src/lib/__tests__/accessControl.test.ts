@@ -1,0 +1,272 @@
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { UserProfile } from '../../types.ts';
+import { SKILL_NODES } from '../skillTree.ts';
+import { getTodayDateKey } from '../gamification.ts';
+import {
+  DAILY_FREE_LIMIT,
+  FREE_STARTER_NODE_IDS,
+  PREMIUM_FEATURES,
+  getDailyFreeUsage,
+  getExamCountdown,
+  hasReachedDailyFreeLimit,
+  isFreeStarterNode,
+  isUserSubscriptionActive,
+  recordDailyFreeUsage,
+} from '../accessControl.ts';
+
+function makeProfile(overrides: Partial<UserProfile> = {}): UserProfile {
+  return {
+    uid: 'user_1',
+    displayName: 'Test Student',
+    email: 'student@example.com',
+    district: 'Nurota',
+    school: '1-maktab',
+    grade: '4-sinf',
+    plan: 'start',
+    role: 'student',
+    xp: 0,
+    streak: 0,
+    bestStreak: 0,
+    lastSessionDate: '',
+    goldenOwlEarned: false,
+    mockTickets: 0,
+    aiExplanationsUsedToday: 0,
+    aiUsageDate: '',
+    totalAnswered: 0,
+    totalCorrect: 0,
+    wrongQuestionIds: [],
+    completedQuestionIds: [],
+    ...overrides,
+  };
+}
+
+function createMemoryStorage() {
+  const store = new Map<string, string>();
+  return {
+    store,
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    clear: () => {
+      store.clear();
+    },
+  };
+}
+
+describe('accessControl', () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let memoryStorage: ReturnType<typeof createMemoryStorage>;
+
+  beforeEach(() => {
+    memoryStorage = createMemoryStorage();
+    (globalThis as { window?: unknown }).window = { localStorage: memoryStorage };
+  });
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  });
+
+  describe('starter nodes and premium catalog', () => {
+    it('includes exactly order-1 skill nodes in FREE_STARTER_NODE_IDS', () => {
+      const expected = new Set(SKILL_NODES.filter((n) => n.order === 1).map((n) => n.id));
+      assert.deepEqual(FREE_STARTER_NODE_IDS, expected);
+
+      for (const id of expected) {
+        assert.equal(isFreeStarterNode(id), true);
+      }
+      const advanced = SKILL_NODES.find((n) => n.order > 1);
+      if (advanced) {
+        assert.equal(isFreeStarterNode(advanced.id), false);
+      }
+      assert.equal(isFreeStarterNode(''), false);
+      assert.equal(isFreeStarterNode('nonexistent_node'), false);
+    });
+
+    it('defines all premium features with matching key, title, and benefit', () => {
+      const keys = Object.keys(PREMIUM_FEATURES) as Array<keyof typeof PREMIUM_FEATURES>;
+      assert.equal(keys.length, 11);
+      for (const key of keys) {
+        const info = PREMIUM_FEATURES[key];
+        assert.equal(info.key, key);
+        assert.ok(info.title.trim().length > 0);
+        assert.ok(info.benefit.trim().length > 0);
+      }
+    });
+  });
+
+  describe('isUserSubscriptionActive', () => {
+    it('returns false for missing profile or free start plan', () => {
+      assert.equal(isUserSubscriptionActive(null), false);
+      assert.equal(isUserSubscriptionActive(undefined), false);
+      assert.equal(isUserSubscriptionActive(makeProfile()), false);
+      assert.equal(
+        isUserSubscriptionActive(makeProfile({ plan: 'start', subscriptionEndDate: Date.now() + 86_400_000 })),
+        false,
+      );
+    });
+
+    it('grants access to admin role regardless of subscription flags', () => {
+      const admin = makeProfile({
+        role: 'admin' as unknown as UserProfile['role'],
+        isPremium: false,
+        isPro: false,
+        plan: 'start',
+        subscriptionEndDate: Date.now() - 86_400_000,
+      });
+      assert.equal(isUserSubscriptionActive(admin), true);
+    });
+
+    it('returns true for active isPremium, isPro, pro, or center plans with future or unlimited end date', () => {
+      const future = Date.now() + 60_000;
+      assert.equal(isUserSubscriptionActive(makeProfile({ isPremium: true, subscriptionEndDate: future })), true);
+      assert.equal(isUserSubscriptionActive(makeProfile({ isPro: true, proExpiresAt: future })), true);
+      assert.equal(isUserSubscriptionActive(makeProfile({ plan: 'pro', subscriptionEndDate: future })), true);
+      assert.equal(isUserSubscriptionActive(makeProfile({ plan: 'center', subscriptionEndDate: null })), true);
+      assert.equal(isUserSubscriptionActive(makeProfile({ isPro: true, proExpiresAt: null })), true);
+      assert.equal(isUserSubscriptionActive(makeProfile({ isPremium: true })), true);
+    });
+
+    it('returns false when subscription end timestamp is expired or equals now', () => {
+      const realNow = Date.now;
+      Date.now = () => 1_700_000_000_000;
+      try {
+        assert.equal(
+          isUserSubscriptionActive(makeProfile({ isPremium: true, subscriptionEndDate: 1_700_000_000_000 })),
+          false,
+        );
+        assert.equal(
+          isUserSubscriptionActive(makeProfile({ isPro: true, proExpiresAt: 1_699_999_999_999 })),
+          false,
+        );
+        assert.equal(
+          isUserSubscriptionActive(makeProfile({ isPro: true, proExpiresAt: 1_700_000_000_001 })),
+          true,
+        );
+      } finally {
+        Date.now = realNow;
+      }
+    });
+
+    it('prioritizes explicit subscriptionEndDate over proExpiresAt', () => {
+      const past = Date.now() - 10_000;
+      const future = Date.now() + 10_000;
+      assert.equal(
+        isUserSubscriptionActive(
+          makeProfile({ isPro: true, subscriptionEndDate: past, proExpiresAt: future }),
+        ),
+        false,
+      );
+      assert.equal(
+        isUserSubscriptionActive(
+          makeProfile({ isPro: true, subscriptionEndDate: future, proExpiresAt: past }),
+        ),
+        true,
+      );
+      assert.equal(
+        isUserSubscriptionActive(
+          makeProfile({ isPro: true, subscriptionEndDate: null, proExpiresAt: past }),
+        ),
+        true,
+      );
+    });
+  });
+
+  describe('daily free limit tracking', () => {
+    it('returns zero count for empty, stale, or malformed storage', () => {
+      const today = getTodayDateKey();
+      assert.deepEqual(getDailyFreeUsage('u1'), { date: today, completedCount: 0 });
+
+      memoryStorage.setItem(
+        'pm_daily_free_v1_u1',
+        JSON.stringify({ date: '2020-01-01', completedCount: 4 }),
+      );
+      assert.deepEqual(getDailyFreeUsage('u1'), { date: today, completedCount: 0 });
+
+      memoryStorage.setItem('pm_daily_free_v1_u1', '{broken-json');
+      assert.deepEqual(getDailyFreeUsage('u1'), { date: today, completedCount: 0 });
+
+      memoryStorage.setItem(
+        'pm_daily_free_v1_u1',
+        JSON.stringify({ date: today, completedCount: -3 }),
+      );
+      assert.deepEqual(getDailyFreeUsage('u1'), { date: today, completedCount: 0 });
+    });
+
+    it('accumulates completed counts, ignores negatives, and triggers daily limit at 5', () => {
+      assert.equal(DAILY_FREE_LIMIT, 5);
+      recordDailyFreeUsage('student_a', 2);
+      assert.equal(hasReachedDailyFreeLimit('student_a'), false);
+
+      recordDailyFreeUsage('student_a', -5);
+      assert.equal(getDailyFreeUsage('student_a').completedCount, 2);
+
+      recordDailyFreeUsage('student_a', 2);
+      assert.equal(getDailyFreeUsage('student_a').completedCount, 4);
+      assert.equal(hasReachedDailyFreeLimit('student_a'), false);
+
+      recordDailyFreeUsage('student_a', 1);
+      assert.equal(getDailyFreeUsage('student_a').completedCount, 5);
+      assert.equal(hasReachedDailyFreeLimit('student_a'), true);
+
+      // Different user remains independent
+      assert.equal(hasReachedDailyFreeLimit('student_b'), false);
+    });
+
+    it('sanitizes unsafe uid characters and defaults empty uid to guest', () => {
+      recordDailyFreeUsage('', 3);
+      assert.equal(getDailyFreeUsage('guest').completedCount, 3);
+
+      recordDailyFreeUsage('user:with/bad chars!', 2);
+      assert.equal(getDailyFreeUsage('user:with/bad chars!').completedCount, 2);
+      assert.ok(memoryStorage.store.has('pm_daily_free_v1_user_with_bad_chars_'));
+    });
+
+    it('handles localStorage read/write exceptions gracefully', () => {
+      (globalThis as { window?: unknown }).window = {
+        localStorage: {
+          getItem: () => {
+            throw new Error('blocked');
+          },
+          setItem: () => {
+            throw new Error('quota');
+          },
+        },
+      };
+      const today = getTodayDateKey();
+      assert.deepEqual(getDailyFreeUsage('u_err'), { date: today, completedCount: 0 });
+      assert.deepEqual(recordDailyFreeUsage('u_err', 3), { date: today, completedCount: 3 });
+      assert.equal(hasReachedDailyFreeLimit('u_err'), false);
+    });
+  });
+
+  describe('getExamCountdown', () => {
+    it('targets July 1 of the current year when before exam start', () => {
+      const now = new Date(2026, 5, 29, 6, 30, 0, 0); // June 29, 2026 06:30
+      const countdown = getExamCountdown(now);
+      assert.equal(countdown.targetYear, 2026);
+      assert.equal(countdown.days, 2);
+      assert.equal(countdown.hours, 2);
+      assert.equal(countdown.minutes, 30);
+      assert.equal(countdown.targetDateLabel, '1-iyul, 2026-yil');
+    });
+
+    it('rolls over to next year when at or after July 1 09:00', () => {
+      const exact = new Date(2026, 6, 1, 9, 0, 0, 0); // July 1, 2026 09:00
+      const countdown = getExamCountdown(exact);
+      assert.equal(countdown.targetYear, 2027);
+      assert.equal(countdown.days, 365);
+      assert.equal(countdown.hours, 0);
+      assert.equal(countdown.minutes, 0);
+      assert.equal(countdown.targetDateLabel, '1-iyul, 2027-yil');
+    });
+  });
+});

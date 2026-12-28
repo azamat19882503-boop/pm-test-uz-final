@@ -21,11 +21,11 @@ import {
   type SubPlan,
   type TelegramSubscriberRecord,
   type VisitorRecord,
-} from './shared.ts';
+} from './shared.js';
 import {
   activateApprovedSubscription,
   rejectPendingSubscription,
-} from './telegramBot.ts';
+} from './telegramBot.js';
 
 export function registerAdminRoutes(app: Express): void {
   app.use(

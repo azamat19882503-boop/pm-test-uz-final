@@ -21,7 +21,9 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
     }
 
     function isOwner(uid) {
@@ -148,6 +150,7 @@ service cloud.firestore {
       isValidId(data.uid) &&
       isStr(data.displayName, 1, 80) &&
       isStr(data.email, 3, 160) &&
+      data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
       isStr(data.district, 1, 60) &&
       isStr(data.school, 1, 100) &&
       data.grade in ['3-sinf', '4-sinf'] &&
@@ -327,10 +330,20 @@ service cloud.firestore {
         (isAdmin() || (
           incoming().role == 'student' &&
           incoming().plan == 'start' &&
+          incoming().xp == 0 &&
+          incoming().streak == 0 &&
+          incoming().bestStreak == 0 &&
+          incoming().goldenOwlEarned == false &&
+          incoming().mockTickets == 0 &&
+          incoming().totalAnswered == 0 &&
+          incoming().totalCorrect == 0 &&
+          incoming().wrongQuestionIds.size() == 0 &&
+          incoming().completedQuestionIds.size() == 0 &&
           (!('isPro' in incoming()) || incoming().isPro == false) &&
           (!('proExpiresAt' in incoming()) || incoming().proExpiresAt == null) &&
           (!('isPremium' in incoming()) || incoming().isPremium == false) &&
-          (!('subscriptionEndDate' in incoming()) || incoming().subscriptionEndDate == null)
+          (!('subscriptionEndDate' in incoming()) || incoming().subscriptionEndDate == null) &&
+          (!('telegramChatId' in incoming()) || incoming().telegramChatId == '')
         ));
       allow update: if isVerifiedUser() &&
         isValidId(userId) &&
@@ -342,6 +355,8 @@ service cloud.firestore {
         (
           (
             isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().plan == existing().plan &&
             onlyChanged([
               'displayName', 'district', 'school', 'grade',
               'xp', 'streak', 'bestStreak', 'lastSessionDate', 'lastActiveDate',
@@ -374,7 +389,12 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidLeaderboardEntry(incoming()) &&
         incoming().userId == userId &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (isAdmin() || (
+          incoming().xp == 0 &&
+          incoming().streak == 0 &&
+          incoming().goldenOwlEarned == false
+        ));
       allow update: if isVerifiedUser() &&
         isValidId(userId) &&
         isValidLeaderboardEntry(incoming()) &&

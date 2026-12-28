@@ -1,0 +1,299 @@
+import crypto from 'crypto';
+import type { Request, Response } from 'express';
+import {
+  callTelegramApi,
+  flushPersistAdminState,
+  loadAdminState,
+  PLAN_PRICES,
+  resolvePublicOrigin,
+  sanitizeString,
+  schedulePersistAdminState,
+} from '../shared.js';
+import { approvePendingTelegramLogin, verifyTelegramWebhookSecret } from './authHelpers.js';
+import { handleApprovalCallbackQuery, handleUserTariffCallbackQuery } from './callbacks.js';
+import {
+  handleReceiptPhotoMessage,
+  handleSubStartDeepLink,
+  sendSubTariffMenu,
+} from './subscriptions.js';
+
+export interface TelegramUpdateLike {
+  callback_query?: {
+    id?: string;
+    from?: { id?: number | string; first_name?: string; last_name?: string; username?: string };
+    data?: string;
+    message?: { chat?: { id?: number | string }; message_id?: number };
+  };
+  message?: {
+    from?: { id?: number | string; first_name?: string; last_name?: string; username?: string };
+    chat?: { id?: number | string };
+    text?: string;
+    caption?: string;
+    contact?: { phone_number?: string; user_id?: number | string };
+    photo?: Array<{ file_id?: string }>;
+  };
+}
+
+/**
+ * Processes a single Telegram Update payload for the PM-Ustoz subscription bot.
+ */
+export async function handleTelegramSubWebhookUpdate(
+  rawUpdate: unknown,
+  opts?: { webAppUrl?: string; botToken?: string },
+): Promise<void> {
+  if (!rawUpdate || typeof rawUpdate !== 'object' || Array.isArray(rawUpdate)) return;
+  const update = rawUpdate as TelegramUpdateLike;
+  const subToken = (
+    opts?.botToken ||
+    process.env.TELEGRAM_SUB_BOT_TOKEN ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    ''
+  ).trim();
+  const webAppUrl = (opts?.webAppUrl || '').trim();
+  const state = loadAdminState();
+
+  try {
+    const cb = update.callback_query;
+    if (cb && cb.id && cb.from?.id && cb.data) {
+      const approvalHandled = await handleApprovalCallbackQuery(
+        {
+          id: String(cb.id),
+          from: cb.from,
+          data: cb.data,
+          message: cb.message,
+        },
+        subToken,
+        state,
+      );
+      if (approvalHandled) return;
+
+      await handleUserTariffCallbackQuery(
+        {
+          id: String(cb.id),
+          from: cb.from,
+          data: cb.data,
+          message: cb.message,
+        },
+        subToken,
+        state,
+      );
+      return;
+    }
+
+    const msg = update.message;
+    if (!msg || !msg.from?.id) return;
+    const tgId = String(msg.from.id).replace(/[^\d]/g, '');
+    if (!/^\d{5,20}$/.test(tgId)) return;
+    const fullName =
+      sanitizeString([msg.from.first_name, msg.from.last_name].filter(Boolean).join(' '), 80) ||
+      `Foydalanuvchi ${tgId.slice(-4)}`;
+    const username = sanitizeString(msg.from.username || '', 40)
+      .replace(/^@+/, '')
+      .replace(/[^A-Za-z0-9_]/g, '');
+    const now = Date.now();
+
+    if (msg.contact && msg.contact.phone_number) {
+      if (msg.contact.user_id && String(msg.contact.user_id) !== tgId) {
+        if (subToken) {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: 'Iltimos, quyidagi tugma orqali o‘zingizning kontaktingizni ulashing.',
+            reply_markup: {
+              keyboard: [[{ text: '📞 Kontakt ulashish', request_contact: true }]],
+              resize_keyboard: true,
+              one_time_keyboard: true,
+            },
+          }).catch(() => undefined);
+        }
+        return;
+      }
+      const phone = sanitizeString(String(msg.contact.phone_number).replace(/[^\d+\s-]/g, ''), 24);
+      const existing = state.subscribers[tgId];
+      state.subscribers[tgId] = {
+        telegramId: tgId,
+        fullName,
+        username,
+        plan: existing?.plan || '30d',
+        status: existing?.status === 'active' ? 'active' : existing?.status || 'pending',
+        amountUzs: existing?.amountUzs || PLAN_PRICES['30d'],
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+        expiresAt: existing?.expiresAt ?? null,
+        accessCode: existing?.accessCode || '',
+        deviceLabel: existing?.deviceLabel || '',
+        receiptNote: existing?.receiptNote || 'Kontakt ulashildi',
+        receiptFileId: existing?.receiptFileId,
+        receiptImageDataUrl: existing?.receiptImageDataUrl,
+        source: existing?.source || 'telegram',
+        contact: phone,
+        siteUserId: existing?.siteUserId,
+        discountEligible: existing?.discountEligible ?? true,
+      };
+      schedulePersistAdminState();
+
+      if (subToken) {
+        await callTelegramApi(subToken, 'sendMessage', {
+          chat_id: tgId,
+          text: `Rahmat, ${fullName}! Kontaktingiz qabul qilindi.`,
+          reply_markup: { remove_keyboard: true },
+        }).catch(() => undefined);
+        await sendSubTariffMenu(subToken, tgId, 'Quyidagi obuna tariflaridan birini tanlang:');
+      }
+      return;
+    }
+
+    const rawStartText = typeof msg.text === 'string' ? msg.text.trim() : '';
+    if (rawStartText.startsWith('/start')) {
+      const subHandled = await handleSubStartDeepLink(rawStartText, msg.from, subToken, state);
+      if (subHandled) return;
+      const loginApproved = approvePendingTelegramLogin(rawStartText, msg.from);
+
+      if (!state.subscribers[tgId]) {
+        state.subscribers[tgId] = {
+          telegramId: tgId,
+          fullName,
+          username,
+          plan: '30d',
+          status: 'pending',
+          amountUzs: PLAN_PRICES['30d'],
+          createdAt: now,
+          updatedAt: now,
+          expiresAt: null,
+          accessCode: '',
+          deviceLabel: '',
+          receiptNote: 'Botga start bosildi',
+          discountEligible: true,
+        };
+        schedulePersistAdminState();
+      }
+      if (subToken) {
+        if (loginApproved && webAppUrl) {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz yoki quyidagi tugma orqali PM-Ustoz ilovasini shu yerning o‘zida ochishingiz mumkin!`,
+            reply_markup: {
+              inline_keyboard: [[{ text: 'PM-Ustoz saytini ochish', web_app: { url: webAppUrl } }]],
+            },
+          }).catch(() => undefined);
+        }
+
+        if (state.subscribers[tgId]?.contact) {
+          await sendSubTariffMenu(
+            subToken,
+            tgId,
+            loginApproved
+              ? 'Obuna tariflaridan birini tanlang:'
+              : `Assalomu alaykum, ${fullName}!\nQuyidagi obuna tariflaridan birini tanlang:`,
+          );
+        } else {
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: `Assalomu alaykum, ${fullName}!\nPM-Ustoz obuna tariflarini ko‘rish uchun avval kontaktingizni ulashing:`,
+            reply_markup: {
+              keyboard: [[{ text: '📞 Kontakt ulashish', request_contact: true }]],
+              resize_keyboard: true,
+              one_time_keyboard: true,
+            },
+          }).catch(() => undefined);
+        }
+      }
+      return;
+    }
+
+    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+      await handleReceiptPhotoMessage(msg, subToken, state);
+    }
+  } finally {
+    // Flush synchronously so serverless functions (Vercel) persist changes before freezing
+    flushPersistAdminState();
+  }
+}
+
+export async function handleAdminWebhookPost(req: Request, res: Response): Promise<Response> {
+  if (!verifyTelegramWebhookSecret(req.headers['x-telegram-bot-api-secret-token'])) {
+    return res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
+  }
+  const adminToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const state = loadAdminState();
+  const cb = req.body?.callback_query;
+  if (cb && cb.from?.id && cb.data) {
+    await handleApprovalCallbackQuery(cb, adminToken, state);
+    flushPersistAdminState();
+    return res.json({ ok: true });
+  }
+  const msg = req.body?.message;
+  if (!msg) return res.json({ ok: true });
+  const fromName =
+    sanitizeString([msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '), 60) || 'Telegram';
+  const chatId = msg.chat?.id ? String(msg.chat.id) : '';
+
+  if (msg.poll && msg.poll.question) {
+    const options = Array.isArray(msg.poll.options)
+      ? msg.poll.options.slice(0, 4).map((o: { text?: string }) => sanitizeString(o?.text, 200) || '—')
+      : ['A', 'B', 'C', 'D'];
+    while (options.length < 4) options.push('—');
+    state.drafts.push({
+      id: `drf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      source: 'quiz',
+      prompt: sanitizeString(msg.poll.question, 600),
+      options,
+      correctIndex: Math.max(0, Math.min(3, Number(msg.poll.correct_option_id) || 0)),
+      explanation: sanitizeString(msg.poll.explanation, 700),
+      subject: 'matematika',
+      fromName,
+      createdAt: Date.now(),
+    });
+    schedulePersistAdminState();
+    if (adminToken && chatId) {
+      callTelegramApi(adminToken, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Viktorina savoli Telegram qoralamalari ro‘yxatiga qo‘shildi.',
+      }).catch(() => undefined);
+    }
+    return res.json({ ok: true });
+  }
+
+  const text = sanitizeString(msg.text || msg.caption, 600);
+  if (text.startsWith('/start') && adminToken && chatId) {
+    const subHandled = await handleSubStartDeepLink(text, msg.from || {}, adminToken, state);
+    if (subHandled) return res.json({ ok: true });
+    const webAppUrl = resolvePublicOrigin(req);
+    const loginApproved = approvePendingTelegramLogin(text, msg.from);
+    const replyMarkup = webAppUrl
+      ? {
+          inline_keyboard: [[{ text: 'PM-Ustoz saytini ochish', web_app: { url: webAppUrl } }]],
+        }
+      : undefined;
+    const welcomeText = loginApproved
+      ? `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi. Quyidagi tugma orqali saytni Telegram ichida ham ochishingiz mumkin:`
+      : `Salom, ${fromName}! PM-Ustoz platformasini ochish uchun quyidagi tugmani bosing.\n\nShuningdek, menga istalgan Quiz yoki matnli savolni forward qilsangiz, u avtomatik Admin paneldagi "Telegramdan kelganlar" qoralamalariga tushadi.`;
+    callTelegramApi(adminToken, 'sendMessage', {
+      chat_id: chatId,
+      text: welcomeText,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    }).catch(() => undefined);
+    return res.json({ ok: true });
+  }
+
+  if (text.length >= 10 && !text.startsWith('/')) {
+    state.drafts.push({
+      id: `drf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      source: msg.photo ? 'photo' : 'text',
+      prompt: text,
+      options: ['A', 'B', 'C', 'D'],
+      correctIndex: 0,
+      explanation: '',
+      subject: 'matematika',
+      fromName,
+      createdAt: Date.now(),
+    });
+    schedulePersistAdminState();
+    if (adminToken && chatId) {
+      callTelegramApi(adminToken, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Savol qoralamasi saqlandi. Admin panel → Telegram markazi orqali tasdiqlashingiz mumkin.',
+      }).catch(() => undefined);
+    }
+  }
+  return res.json({ ok: true });
+}

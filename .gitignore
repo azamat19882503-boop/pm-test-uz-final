@@ -4,5 +4,18 @@ dist/
 coverage/
 .DS_Store
 *.log
+
+# Environment variables & secrets
+.env
+.env.*
 .env*
 !.env.example
+
+# Firebase config & service accounts
+firebase-applet-config.json
+serviceAccountKey.json
+*-service-account*.json
+.firebase/
+
+# Vercel local artifacts
+.vercel/
