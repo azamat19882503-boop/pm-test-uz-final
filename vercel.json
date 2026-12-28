@@ -1,31 +1,4 @@
 {
-  "buildCommand": "npm run build",
-  "outputDirectory": "dist",
-  "functions": {
-    "api/ai.ts": {
-      "runtime": "@vercel/node@3",
-      "maxDuration": 60
-    },
-    "api/admin.ts": {
-      "runtime": "@vercel/node@3",
-      "maxDuration": 60,
-      "includeFiles": "firebase-applet-config.json"
-    },
-    "api/auth.ts": {
-      "runtime": "@vercel/node@3",
-      "maxDuration": 30,
-      "includeFiles": "firebase-applet-config.json"
-    },
-    "api/telegram-webhook.ts": {
-      "runtime": "@vercel/node@3",
-      "maxDuration": 30,
-      "includeFiles": "firebase-applet-config.json"
-    },
-    "api/health.ts": {
-      "runtime": "@vercel/node@3",
-      "maxDuration": 10
-    }
-  },
   "rewrites": [
     { "source": "/api/health", "destination": "/api/health" },
     { "source": "/api/ai/(.*)", "destination": "/api/ai?__path=ai/$1" },
