@@ -1,7 +1,7 @@
 import { ArrowRight, Crown, Monitor } from 'lucide-react';
 import {
-  DAILY_FREE_LIMIT,
-  DAILY_FREE_LIMIT_MESSAGE,
+  DEVICE_TRIAL_LIMIT,
+  DEVICE_TRIAL_REPLAY_MESSAGE,
   isFreeStarterNode,
   type PremiumFeatureInfo,
 } from '../../lib/accessControl.ts';
@@ -17,6 +17,8 @@ interface SessionSetupPanelProps {
   dueErrorsCount: number;
   allActiveErrorsCount: number;
   isFreeDailyUser: boolean;
+  isUnsubscribed: boolean;
+  hasDeviceTrial: boolean;
   dailyLimitReached: boolean;
   startingSession: boolean;
   questionsLoading: boolean;
@@ -37,6 +39,8 @@ export function SessionSetupPanel({
   dueErrorsCount,
   allActiveErrorsCount,
   isFreeDailyUser,
+  isUnsubscribed,
+  hasDeviceTrial,
   dailyLimitReached,
   startingSession,
   questionsLoading,
@@ -126,7 +130,7 @@ export function SessionSetupPanel({
             <div className="grid grid-cols-3 gap-2 max-w-sm">
               {([5, 10, 15] as const).map((cnt) => {
                 const lockedByFreePlan =
-                  isFreeDailyUser && !isFreeStarterNode(selectedNodeId) && cnt > DAILY_FREE_LIMIT;
+                  isUnsubscribed && cnt > DEVICE_TRIAL_LIMIT;
                 return (
                   <button
                     key={cnt}
@@ -146,19 +150,18 @@ export function SessionSetupPanel({
                 );
               })}
             </div>
-            {isFreeDailyUser && !isFreeStarterNode(selectedNodeId) && !dailyLimitReached && (
+            {isUnsubscribed && !hasDeviceTrial && (
               <p className="text-xs text-[#425470]">
-                Bepul tarifda kuniga 1 marta <strong className="text-[#0F2140]">5 ta savol</strong>{' '}
-                ochiladi.
+                Bitta qurilmada <strong className="text-[#0F2140]">1 ta 5 savollik</strong> bepul sinov testi ochiladi.
               </p>
             )}
           </div>
         )}
 
-        {dailyLimitReached && mode !== 'error_bank' && !isFreeStarterNode(selectedNodeId) && (
+        {isUnsubscribed && (hasDeviceTrial || (dailyLimitReached && isFreeDailyUser && !isFreeStarterNode(selectedNodeId))) && mode !== 'error_bank' && (
           <div className="rounded-2xl border border-[#FCD34D] bg-[#FFFBEB] p-5 space-y-3">
             <p className="text-sm font-semibold text-[#92400E] leading-relaxed">
-              {DAILY_FREE_LIMIT_MESSAGE}
+              {DEVICE_TRIAL_REPLAY_MESSAGE}
             </p>
             {onOpenSubscription && (
               <button
@@ -200,7 +203,7 @@ export function SessionSetupPanel({
                 </button>
               </>
             )
-          ) : dailyLimitReached && !isFreeStarterNode(selectedNodeId) ? null : (
+          ) : (
             <>
               <button
                 type="button"
@@ -211,7 +214,9 @@ export function SessionSetupPanel({
                 <span>
                   {startingSession || questionsLoading
                     ? 'Savollar yuklanmoqda...'
-                    : 'Mashqni boshlash'}
+                    : isUnsubscribed && hasDeviceTrial
+                      ? 'Sinov testini qayta ishlash (5 savol)'
+                      : 'Mashqni boshlash'}
                 </span>
                 <ArrowRight className="w-4 h-4" />
               </button>

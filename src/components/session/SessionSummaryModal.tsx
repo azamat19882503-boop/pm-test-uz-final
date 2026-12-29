@@ -12,6 +12,7 @@ interface SessionSummaryModalProps {
   onNavigateAnalytics: () => void;
   onNavigateRanking: () => void;
   dailyLimitMessage?: string;
+  allowRestartWithLimitMessage?: boolean;
   onOpenSubscription?: () => void;
 }
 
@@ -21,6 +22,7 @@ export function SessionSummaryModal({
   onNavigateAnalytics,
   onNavigateRanking,
   dailyLimitMessage,
+  allowRestartWithLimitMessage = false,
   onOpenSubscription,
 }: SessionSummaryModalProps) {
   const totalCount = attemptsLog.length;
@@ -104,7 +106,7 @@ export function SessionSummaryModal({
           Mavzular roʻyxati, bilim darajangiz va 3–7–14 kunlik Xatolar savatchasi avtomatik yangilandi.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-          {!dailyLimitMessage && (
+          {(!dailyLimitMessage || allowRestartWithLimitMessage) && (
             <button
               type="button"
               onClick={onRestart}

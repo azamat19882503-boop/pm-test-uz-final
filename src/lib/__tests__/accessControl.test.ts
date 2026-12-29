@@ -1,19 +1,44 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { UserProfile } from '../../types.ts';
+import type { Question, UserProfile } from '../../types.ts';
 import { SKILL_NODES } from '../skillTree.ts';
 import { getTodayDateKey } from '../gamification.ts';
 import {
   DAILY_FREE_LIMIT,
+  DEVICE_TRIAL_LIMIT,
+  DEVICE_TRIAL_STORAGE_KEY,
   FREE_STARTER_NODE_IDS,
   PREMIUM_FEATURES,
   getDailyFreeUsage,
+  getDeviceTrialQuestions,
   getExamCountdown,
+  hasDeviceTrialQuestions,
   hasReachedDailyFreeLimit,
   isFreeStarterNode,
   isUserSubscriptionActive,
   recordDailyFreeUsage,
+  saveDeviceTrialQuestions,
 } from '../accessControl.ts';
+
+function makeQuestion(id: string, prompt = `Savol ${id}`): Question {
+  return {
+    id,
+    subject: 'matematika',
+    difficulty: 'oson',
+    week: 1,
+    grade: '4-sinf',
+    topic: 'Test mavzu',
+    prompt,
+    options: ['1', '2', '3', '4'],
+    correctIndex: 0,
+    explanation: 'Izoh',
+    isFreeTier: true,
+    status: 'published',
+    totalAttempts: 0,
+    wrongAttempts: 0,
+    createdBy: 'test',
+  };
+}
 
 function makeProfile(overrides: Partial<UserProfile> = {}): UserProfile {
   return {
@@ -267,6 +292,91 @@ describe('accessControl', () => {
       assert.equal(countdown.hours, 0);
       assert.equal(countdown.minutes, 0);
       assert.equal(countdown.targetDateLabel, '1-iyul, 2027-yil');
+    });
+  });
+
+  describe('device trial locking', () => {
+    it('returns false and empty array for missing or malformed storage', () => {
+      assert.equal(hasDeviceTrialQuestions(), false);
+      assert.deepEqual(getDeviceTrialQuestions(), []);
+
+      memoryStorage.setItem(DEVICE_TRIAL_STORAGE_KEY, '{invalid-json');
+      assert.equal(hasDeviceTrialQuestions(), false);
+      assert.deepEqual(getDeviceTrialQuestions(), []);
+
+      memoryStorage.setItem(
+        DEVICE_TRIAL_STORAGE_KEY,
+        JSON.stringify({ version: 1, savedAt: Date.now(), questionIds: [], questions: [] }),
+      );
+      assert.equal(hasDeviceTrialQuestions(), false);
+      assert.deepEqual(getDeviceTrialQuestions(), []);
+    });
+
+    it('ignores empty input and does not lock storage', () => {
+      assert.deepEqual(saveDeviceTrialQuestions([]), []);
+      assert.equal(hasDeviceTrialQuestions(), false);
+    });
+
+    it('caps the locked trial to 5 questions and preserves exact order', () => {
+      const batch = ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7'].map((id) => makeQuestion(id));
+      const saved = saveDeviceTrialQuestions(batch);
+
+      assert.equal(DEVICE_TRIAL_LIMIT, 5);
+      assert.equal(hasDeviceTrialQuestions(), true);
+      assert.deepEqual(saved.map((q) => q.id), ['q1', 'q2', 'q3', 'q4', 'q5']);
+      assert.deepEqual(
+        getDeviceTrialQuestions().map((q) => q.id),
+        ['q1', 'q2', 'q3', 'q4', 'q5'],
+      );
+    });
+
+    it('does not overwrite the first locked 5 questions on subsequent calls', () => {
+      const first = ['a1', 'a2', 'a3', 'a4', 'a5'].map((id) => makeQuestion(id));
+      const second = ['b1', 'b2', 'b3', 'b4', 'b5'].map((id) => makeQuestion(id));
+
+      saveDeviceTrialQuestions(first);
+      const afterSecond = saveDeviceTrialQuestions(second);
+
+      assert.deepEqual(afterSecond.map((q) => q.id), ['a1', 'a2', 'a3', 'a4', 'a5']);
+      assert.deepEqual(
+        getDeviceTrialQuestions().map((q) => q.id),
+        ['a1', 'a2', 'a3', 'a4', 'a5'],
+      );
+    });
+
+    it('falls back to compact ID-only storage on quota error and reconstructs in original order', () => {
+      let writeAttempts = 0;
+      const quotaStorage = {
+        getItem: (key: string) => memoryStorage.getItem(key),
+        setItem: (key: string, value: string) => {
+          writeAttempts += 1;
+          if (writeAttempts === 1) {
+            throw new Error('QuotaExceededError');
+          }
+          memoryStorage.setItem(key, value);
+        },
+        removeItem: (key: string) => memoryStorage.removeItem(key),
+      };
+      (globalThis as { window?: unknown }).window = { localStorage: quotaStorage };
+
+      const first = ['k3', 'k1', 'k5', 'k2', 'k4'].map((id) => makeQuestion(id));
+      saveDeviceTrialQuestions(first);
+
+      assert.equal(writeAttempts, 2);
+      assert.equal(hasDeviceTrialQuestions(), true);
+      const rawStored = JSON.parse(memoryStorage.getItem(DEVICE_TRIAL_STORAGE_KEY) || '{}');
+      assert.equal(rawStored.questions, undefined);
+      assert.deepEqual(rawStored.questionIds, ['k3', 'k1', 'k5', 'k2', 'k4']);
+
+      // Without fallbackPool, ID-only returns empty
+      assert.deepEqual(getDeviceTrialQuestions(), []);
+
+      // With shuffled fallbackPool, restores exact original order
+      const shuffledPool = ['k1', 'k2', 'k3', 'k4', 'k5', 'k9'].map((id) => makeQuestion(id));
+      assert.deepEqual(
+        getDeviceTrialQuestions(shuffledPool).map((q) => q.id),
+        ['k3', 'k1', 'k5', 'k2', 'k4'],
+      );
     });
   });
 });

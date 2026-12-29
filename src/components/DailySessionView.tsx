@@ -22,11 +22,15 @@ import { getDueErrorBankItems, getErrorBankAsQuestions } from '../lib/offlineSyn
 import { OPTION_LETTERS } from '../lib/examUtils.ts';
 import {
   DAILY_FREE_LIMIT,
-  DAILY_FREE_LIMIT_MESSAGE,
+  DEVICE_TRIAL_LIMIT,
+  DEVICE_TRIAL_REPLAY_MESSAGE,
   getDailyFreeUsage,
+  getDeviceTrialQuestions,
+  hasDeviceTrialQuestions,
   isFreeStarterNode,
   isUserSubscriptionActive,
   recordDailyFreeUsage,
+  saveDeviceTrialQuestions,
   type PremiumFeatureInfo,
 } from '../lib/accessControl.ts';
 import { ScratchpadCanvas } from './ScratchpadCanvas.tsx';
@@ -113,16 +117,27 @@ export function DailySessionView({
   onOpenSubscription,
 }: DailySessionViewProps) {
   const isSubscriptionActive = isUserSubscriptionActive(userProfile) || isPremiumOverride;
+  const isUnsubscribed = !isSubscriptionActive;
   const isFreeDailyUser = Boolean(userProfile && !isSubscriptionActive);
   const usageUid = userProfile?.uid || 'guest';
   const [dailyCompletedCount, setDailyCompletedCount] = useState<number>(
     () => (userProfile ? getDailyFreeUsage(userProfile.uid).completedCount : 0),
+  );
+  const [hasDeviceTrial, setHasDeviceTrial] = useState<boolean>(
+    () => !isSubscriptionActive && hasDeviceTrialQuestions(),
   );
   const dailyLimitReached = isFreeDailyUser && dailyCompletedCount >= DAILY_FREE_LIMIT;
 
   useEffect(() => {
     setDailyCompletedCount(userProfile?.uid ? getDailyFreeUsage(userProfile.uid).completedCount : 0);
   }, [userProfile?.uid]);
+
+  useEffect(() => {
+    setHasDeviceTrial(!isSubscriptionActive && hasDeviceTrialQuestions());
+    if (!isSubscriptionActive) {
+      setSessionCount(DEVICE_TRIAL_LIMIT);
+    }
+  }, [isSubscriptionActive]);
 
   const [mode, setMode] = useState<SessionMode>(
     launchConfig?.mode && launchConfig.mode !== 'omr' ? launchConfig.mode : 'adaptive',
@@ -131,7 +146,7 @@ export function DailySessionView({
   const [selectedNodeId, setSelectedNodeId] = useState<string>(launchConfig?.nodeId || '');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(launchConfig?.templateId || '');
   const [sessionCount, setSessionCount] = useState<5 | 10 | 15>(
-    isFreeDailyUser ? DAILY_FREE_LIMIT : 10,
+    isUnsubscribed ? DEVICE_TRIAL_LIMIT : 10,
   );
   const [sessionUsedDailyQuota, setSessionUsedDailyQuota] = useState(false);
 
@@ -210,9 +225,10 @@ export function DailySessionView({
       const nodeId = opts?.nodeId !== undefined ? opts.nodeId : selectedNodeId;
       const tplId = opts?.templateId !== undefined ? opts.templateId : selectedTemplateId;
       const isQuotaSession = isFreeDailyUser && !isFreeStarterNode(nodeId) && m !== 'error_bank';
+      const isTrialSession = isUnsubscribed && m !== 'error_bank';
 
       if (m === 'omr') return onModeChange?.('omr');
-      if (isQuotaSession && getDailyFreeUsage(usageUid).completedCount >= DAILY_FREE_LIMIT) {
+      if (!isTrialSession && isQuotaSession && getDailyFreeUsage(usageUid).completedCount >= DAILY_FREE_LIMIT) {
         setDailyCompletedCount(getDailyFreeUsage(usageUid).completedCount);
         setMode(m);
         setPhase('setup');
@@ -220,39 +236,68 @@ export function DailySessionView({
       }
 
       const rawCount = opts?.count || sessionCount;
-      const count = isQuotaSession ? Math.min(rawCount, DAILY_FREE_LIMIT) : rawCount;
+      const count = isTrialSession
+        ? Math.min(rawCount, DEVICE_TRIAL_LIMIT)
+        : isQuotaSession
+          ? Math.min(rawCount, DAILY_FREE_LIMIT)
+          : rawCount;
       let picked: Question[] = [];
 
-      if (m === 'dynamic') {
-        picked = tplId
-          ? Array.from({ length: count }, () => generateDynamicQuestion(tplId))
-          : generateDynamicBatch(count, nodeId || undefined);
-      } else if (m === 'error_bank') {
-        const items = opts?.includeAllErrors ? allActiveErrors : dueErrors.length > 0 ? dueErrors : allActiveErrors;
-        picked = getErrorBankAsQuestions(items).slice(0, Math.max(5, count));
-      } else {
-        let pool = publishedQuestions;
-        if (onEnsureSubjectQuestions) {
-          const scope: Subject | 'aralash' = nodeId ? 'aralash' : subj;
-          if (scope === 'aralash' || !pool.some((q) => q.subject === scope)) {
-            setStartingSession(true);
-            try {
-              const loaded = await onEnsureSubjectQuestions(scope);
-              if (loaded.length > 0) pool = loaded.filter((q) => q.status === 'published');
-            } finally {
-              setStartingSession(false);
+      if (isTrialSession && hasDeviceTrialQuestions()) {
+        let trialPicked = getDeviceTrialQuestions(publishedQuestions);
+        if (trialPicked.length === 0 && onEnsureSubjectQuestions) {
+          setStartingSession(true);
+          try {
+            const loaded = await onEnsureSubjectQuestions('aralash');
+            if (loaded.length > 0) {
+              trialPicked = getDeviceTrialQuestions(loaded.filter((q) => q.status === 'published'));
             }
+          } finally {
+            setStartingSession(false);
           }
         }
-        if (nodeId) {
-          const byNode = pool.filter((q) => classifyQuestionSkill(q).nodeId === nodeId);
-          if (byNode.length > 0) pool = byNode;
-        } else if (subj !== 'aralash') {
-          pool = pool.filter((q) => q.subject === subj);
+        if (trialPicked.length > 0) {
+          picked = trialPicked;
+          setHasDeviceTrial(true);
         }
-        picked = selectAdaptiveQuestionOrder(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
-        if (picked.length < Math.min(count, 5) && nodeId) {
-          picked = [...picked, ...generateDynamicBatch(Math.min(count, 5) - picked.length, nodeId)];
+      }
+
+      if (picked.length === 0) {
+        if (m === 'dynamic') {
+          picked = tplId
+            ? Array.from({ length: count }, () => generateDynamicQuestion(tplId))
+            : generateDynamicBatch(count, nodeId || undefined);
+        } else if (m === 'error_bank') {
+          const items = opts?.includeAllErrors ? allActiveErrors : dueErrors.length > 0 ? dueErrors : allActiveErrors;
+          picked = getErrorBankAsQuestions(items).slice(0, Math.max(5, count));
+        } else {
+          let pool = publishedQuestions;
+          if (onEnsureSubjectQuestions) {
+            const scope: Subject | 'aralash' = nodeId ? 'aralash' : subj;
+            if (scope === 'aralash' || !pool.some((q) => q.subject === scope)) {
+              setStartingSession(true);
+              try {
+                const loaded = await onEnsureSubjectQuestions(scope);
+                if (loaded.length > 0) pool = loaded.filter((q) => q.status === 'published');
+              } finally {
+                setStartingSession(false);
+              }
+            }
+          }
+          if (nodeId) {
+            const byNode = pool.filter((q) => classifyQuestionSkill(q).nodeId === nodeId);
+            if (byNode.length > 0) pool = byNode;
+          } else if (subj !== 'aralash') {
+            pool = pool.filter((q) => q.subject === subj);
+          }
+          picked = selectAdaptiveQuestionOrder(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
+          if (picked.length < Math.min(count, 5) && nodeId) {
+            picked = [...picked, ...generateDynamicBatch(Math.min(count, 5) - picked.length, nodeId)];
+          }
+        }
+        if (picked.length > 0 && isTrialSession) {
+          picked = saveDeviceTrialQuestions(picked);
+          setHasDeviceTrial(true);
         }
       }
 
@@ -273,7 +318,7 @@ export function DailySessionView({
     },
     [
       mode, selectedSubject, selectedNodeId, selectedTemplateId, sessionCount,
-      isFreeDailyUser, usageUid, allActiveErrors, dueErrors, publishedQuestions,
+      isFreeDailyUser, isUnsubscribed, usageUid, allActiveErrors, dueErrors, publishedQuestions,
       onEnsureSubjectQuestions, userProfile?.wrongQuestionIds, localWrongIds, theta, onModeChange, resetAiState,
     ],
   );
@@ -290,7 +335,7 @@ export function DailySessionView({
     } else if (launchConfig.mode) {
       const requestedCount = launchConfig.preset?.questionCount;
       if (requestedCount === 5 || requestedCount === 15) {
-        setSessionCount(isFreeDailyUser && !isFreeStarterNode(launchConfig.nodeId || '') ? 5 : requestedCount);
+        setSessionCount(isUnsubscribed ? DEVICE_TRIAL_LIMIT : requestedCount);
       }
       void startAdaptiveOrMode({
         nextMode: launchConfig.mode,
@@ -302,7 +347,7 @@ export function DailySessionView({
       });
     }
     onClearLaunchConfig();
-  }, [launchConfig, startAdaptiveOrMode, onClearLaunchConfig, onModeChange, isFreeDailyUser]);
+  }, [launchConfig, startAdaptiveOrMode, onClearLaunchConfig, onModeChange, isUnsubscribed]);
 
   useEffect(() => {
     if (phase !== 'active' || submitted) return;
@@ -366,8 +411,15 @@ export function DailySessionView({
     if (sessionUsedDailyQuota && userProfile?.uid) {
       setDailyCompletedCount(recordDailyFreeUsage(userProfile.uid, attemptsLog.length).completedCount);
     }
+    if (isUnsubscribed && mode !== 'error_bank' && sessionQuestions.length > 0) {
+      saveDeviceTrialQuestions(sessionQuestions);
+      setHasDeviceTrial(true);
+    }
     setPhase('summary');
-  }, [submitted, currentIdx, sessionQuestions.length, attemptsLog, userProfile?.uid, sessionUsedDailyQuota, onCompleteSession, selectedSubject, resetAiState]);
+  }, [
+    submitted, currentIdx, sessionQuestions, attemptsLog, userProfile?.uid,
+    sessionUsedDailyQuota, isUnsubscribed, mode, onCompleteSession, selectedSubject, resetAiState,
+  ]);
 
   useEffect(() => {
     if (phase !== 'active' || reportTarget) return;
@@ -429,6 +481,8 @@ export function DailySessionView({
             dueErrorsCount={dueErrors.length}
             allActiveErrorsCount={allActiveErrors.length}
             isFreeDailyUser={isFreeDailyUser}
+            isUnsubscribed={isUnsubscribed}
+            hasDeviceTrial={hasDeviceTrial}
             dailyLimitReached={dailyLimitReached}
             startingSession={startingSession}
             questionsLoading={questionsLoading}
@@ -442,10 +496,11 @@ export function DailySessionView({
         ) : phase === 'summary' ? (
           <SessionSummaryModal
             attemptsLog={attemptsLog}
-            onRestart={() => startAdaptiveOrMode()}
+            onRestart={() => void startAdaptiveOrMode()}
             onNavigateAnalytics={onNavigateAnalytics}
             onNavigateRanking={onNavigateRanking}
-            dailyLimitMessage={sessionUsedDailyQuota && dailyLimitReached ? DAILY_FREE_LIMIT_MESSAGE : undefined}
+            dailyLimitMessage={isUnsubscribed && mode !== 'error_bank' ? DEVICE_TRIAL_REPLAY_MESSAGE : undefined}
+            allowRestartWithLimitMessage={isUnsubscribed && mode !== 'error_bank'}
             onOpenSubscription={onOpenSubscription}
           />
         ) : (

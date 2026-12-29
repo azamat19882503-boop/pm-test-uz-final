@@ -1,4 +1,4 @@
-import type { UserProfile } from '../types.ts';
+import type { Question, UserProfile } from '../types.ts';
 import { getTodayDateKey } from './gamification.ts';
 import { SKILL_NODES } from './skillTree.ts';
 
@@ -168,6 +168,113 @@ export function recordDailyFreeUsage(uid: string, completedInSession: number): D
 
 export function hasReachedDailyFreeLimit(uid: string): boolean {
   return getDailyFreeUsage(uid).completedCount >= DAILY_FREE_LIMIT;
+}
+
+export const DEVICE_TRIAL_LIMIT = 5;
+export const DEVICE_TRIAL_STORAGE_KEY = 'pm_device_trial_v1';
+export const DEVICE_TRIAL_REPLAY_MESSAGE =
+  "Bitta qurilmada bitta 5 talik sinov testi bepul taqdim etiladi. «Yana mashq qilish» tugmasi orqali o‘sha 5 ta savolni qayta ishlashingiz mumkin; yangi va cheksiz testlar uchun obunani faollashtiring.";
+
+interface StoredDeviceTrial {
+  version: 1;
+  savedAt: number;
+  questionIds: string[];
+  questions?: Question[];
+}
+
+function readRawDeviceTrial(): StoredDeviceTrial | null {
+  try {
+    const raw = window.localStorage.getItem(DEVICE_TRIAL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDeviceTrial> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const questionIds = Array.isArray(parsed.questionIds)
+      ? parsed.questionIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, DEVICE_TRIAL_LIMIT)
+      : [];
+    const questions = Array.isArray(parsed.questions)
+      ? parsed.questions
+          .filter(
+            (q): q is Question =>
+              Boolean(q && typeof q === 'object' && typeof q.id === 'string' && typeof q.prompt === 'string' && Array.isArray(q.options) && q.options.length === 4),
+          )
+          .slice(0, DEVICE_TRIAL_LIMIT)
+      : undefined;
+    if (questionIds.length === 0 && (!questions || questions.length === 0)) {
+      return null;
+    }
+    return {
+      version: 1,
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      questionIds: questionIds.length > 0 ? questionIds : (questions || []).map((q) => q.id),
+      ...(questions && questions.length > 0 ? { questions } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function hasDeviceTrialQuestions(): boolean {
+  return readRawDeviceTrial() !== null;
+}
+
+export function getDeviceTrialQuestions(fallbackPool: Question[] = []): Question[] {
+  const stored = readRawDeviceTrial();
+  if (!stored) return [];
+  if (stored.questions && stored.questions.length > 0) {
+    return stored.questions.slice(0, DEVICE_TRIAL_LIMIT);
+  }
+  if (fallbackPool.length === 0) return [];
+  const byId = new Map<string, Question>();
+  for (const q of fallbackPool) {
+    byId.set(q.id, q);
+  }
+  const resolved: Question[] = [];
+  for (const id of stored.questionIds) {
+    const match = byId.get(id);
+    if (match) resolved.push(match);
+  }
+  return resolved.slice(0, DEVICE_TRIAL_LIMIT);
+}
+
+/**
+ * Locks the device's first 5-question trial test once. Subsequent calls preserve
+ * the original set so non-subscribed users always replay the same 5 questions.
+ */
+export function saveDeviceTrialQuestions(questions: Question[]): Question[] {
+  const existing = readRawDeviceTrial();
+  if (existing && existing.questions && existing.questions.length > 0) {
+    return existing.questions.slice(0, DEVICE_TRIAL_LIMIT);
+  }
+  const subset = questions.slice(0, DEVICE_TRIAL_LIMIT);
+  if (subset.length === 0) {
+    return [];
+  }
+  if (existing) {
+    return subset;
+  }
+  const questionIds = subset.map((q) => q.id);
+  const fullPayload: StoredDeviceTrial = {
+    version: 1,
+    savedAt: Date.now(),
+    questionIds,
+    questions: subset,
+  };
+  try {
+    window.localStorage.setItem(DEVICE_TRIAL_STORAGE_KEY, JSON.stringify(fullPayload));
+  } catch {
+    // Fallback to ID-only storage if localStorage quota is tight (e.g. embedded images)
+    try {
+      const compactPayload: StoredDeviceTrial = {
+        version: 1,
+        savedAt: Date.now(),
+        questionIds,
+      };
+      window.localStorage.setItem(DEVICE_TRIAL_STORAGE_KEY, JSON.stringify(compactPayload));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return subset;
 }
 
 export interface ExamCountdown {
