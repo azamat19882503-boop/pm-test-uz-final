@@ -34,6 +34,7 @@ export interface TelegramUpdateLike {
     caption?: string;
     contact?: { phone_number?: string; user_id?: number | string };
     photo?: Array<{ file_id?: string }>;
+    document?: { file_id?: string; mime_type?: string; file_name?: string };
   };
 }
 
@@ -219,7 +220,11 @@ export async function handleTelegramSubWebhookUpdate(
       return;
     }
 
-    if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    const docMime = String(msg.document?.mime_type || '').toLowerCase();
+    const isReceiptDocument = Boolean(
+      msg.document?.file_id && (docMime.startsWith('image/') || docMime === 'application/pdf'),
+    );
+    if ((Array.isArray(msg.photo) && msg.photo.length > 0) || isReceiptDocument) {
       await handleReceiptPhotoMessage(msg, subToken, state);
     }
   } finally {

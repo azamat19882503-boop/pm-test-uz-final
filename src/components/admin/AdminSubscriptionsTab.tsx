@@ -259,6 +259,62 @@ export function AdminSubscriptionsTab({
         </div>
       )}
 
+      {/* Separate Subscription Bot Status Bar */}
+      <div className="rounded-2xl border border-[#DCE6F5] bg-white px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold text-[#0F1E3A]">
+            <span>Alohida obuna boti ({cfg.subBotUsername})</span>
+            <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+            <span className={botStatus.subBotConfigured ? 'text-[#15803D]' : 'text-[#B45309]'}>
+              {botStatus.subBotConfigured ? 'Token ulangan' : 'Token kutilmoqda'}
+            </span>
+          </div>
+          <p className="text-[12px] text-[#5B6B82] mt-0.5">
+            Foydalanuvchilar sayt yoki Telegram orqali yuborgan chek skrinshotlari (rasm va PDF) shu botga inline tasdiqlash tugmalari bilan keladi.
+          </p>
+          <p className="text-[11.5px] font-mono text-[#64748B] mt-1">
+            Webhook: /api/telegram/sub-webhook
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setNotice('');
+            try {
+              const res = await adminFetch('/api/admin/telegram/connect-webhooks', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({}),
+              });
+              const data = (await res.json().catch(() => null)) as {
+                error?: string;
+                results?: { subBot?: { ok: boolean; message: string } };
+              } | null;
+              if (!res.ok) {
+                setNotice(data?.error || 'Webhookni ulashda xatolik yuz berdi.');
+              } else {
+                const subRes = data?.results?.subBot;
+                setNotice(
+                  subRes
+                    ? `Obuna boti: ${subRes.message}`
+                    : 'Webhook holati yangilandi.',
+                );
+              }
+              onRefresh();
+            } catch {
+              setNotice('Server bilan bog‘lanishda xatolik.');
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="px-4 py-2 rounded-xl border border-[#D4E0F0] bg-white hover:bg-[#F4F8FD] text-[12.5px] font-semibold text-[#1E293B] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+        >
+          Webhookni ulash
+        </button>
+      </div>
+
       {/* Top 3 KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="rounded-2xl border border-[#DCE6F5] bg-white p-5 flex items-center justify-between gap-3">

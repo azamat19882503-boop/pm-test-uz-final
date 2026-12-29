@@ -27,7 +27,11 @@ import {
   activateApprovedSubscription,
   rejectPendingSubscription,
 } from './telegramBot.js';
-import { enableChatWebAppMenuButton, resolveWebAppUrl } from './telegram/subscriptions.js';
+import {
+  enableChatWebAppMenuButton,
+  forwardWebReceiptToSubBot,
+  resolveWebAppUrl,
+} from './telegram/subscriptions.js';
 import {
   getDefaultBotUsername,
   getDefaultChannelUsername,
@@ -237,7 +241,7 @@ export function registerAdminRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/subscriptions/submit-receipt', (req: Request, res: Response) => {
+  app.post('/api/subscriptions/submit-receipt', async (req: Request, res: Response) => {
     const rawPlan = String(req.body?.plan || '');
     if (!['1d', '30d', '90d', '180d', '365d'].includes(rawPlan)) {
       return res.status(400).json({ error: 'Noto‘g‘ri tarif tanlandi.' });
@@ -309,27 +313,17 @@ export function registerAdminRoutes(app: Express): void {
     pruneOldReceiptImages(state);
     schedulePersistAdminState();
 
-    const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
-    if (subToken) {
-      const adminIds = getAdminIdList(state);
-      const planLabel =
-        plan === '1d'
-          ? '1 kunlik'
-          : plan === '30d'
-            ? '1 oylik obuna (30 kun)'
-            : plan === '90d'
-              ? '3 oylik obuna (20% chegirma) (90 kun)'
-              : plan === '180d'
-                ? 'Imtihongacha to‘liq paket (6 oy) (180 kun)'
-                : 'Yillik (365 kun)';
-      const contactLine = contact || (username ? `@${username}` : 'kiritilmagan');
-      for (const aid of adminIds) {
-        callTelegramApi(subToken, 'sendMessage', {
-          chat_id: aid,
-          text: `Sayt orqali yangi to‘lov cheki!\nFoydalanuvchi: ${fullName}\nTarif: ${planLabel} (${PLAN_PRICES[plan].toLocaleString('uz-UZ')} so‘m)\nAloqa: ${contactLine}\nID: ${referenceId}\nAdmin panel → Obuna va Bot bo‘limida tekshirib tasdiqlang.`,
-        }).catch(() => undefined);
-      }
-    }
+    const delivery = await forwardWebReceiptToSubBot({
+      state,
+      referenceId,
+      fullName,
+      username,
+      contact: effectiveContact,
+      plan,
+      amountUzs: PLAN_PRICES[plan],
+      note,
+      receiptImageDataUrl,
+    });
 
     return res.json({
       ok: true,
@@ -339,6 +333,8 @@ export function registerAdminRoutes(app: Express): void {
       amountUzs: record.amountUzs,
       days: PLAN_DAYS[plan],
       createdAt: now,
+      deliveredAdmins: delivery.deliveredAdmins,
+      usedSeparateSubBot: delivery.usedSeparateSubBot,
     });
   });
 

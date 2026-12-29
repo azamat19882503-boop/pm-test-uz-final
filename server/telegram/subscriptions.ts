@@ -3,11 +3,13 @@ import type { Express, Request, Response } from 'express';
 import {
   callTelegramApi,
   createRateLimiter,
+  flushPersistAdminState,
   generateAccessCode,
   getAdminIdList,
   getPaymentCardHolder,
   getPaymentCardNumber,
   loadAdminState,
+  PLAN_DAYS,
   PLAN_PRICES,
   sanitizeString,
   schedulePersistAdminState,
@@ -365,6 +367,150 @@ export async function activateApprovedSubscription(
   return updated;
 }
 
+export function resolveSubBotToken(): string {
+  return (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+}
+
+export async function sendTelegramPhotoFromDataUrl(
+  botToken: string,
+  chatId: string,
+  dataUrl: string,
+  caption: string,
+  replyMarkup?: Record<string, unknown>,
+): Promise<{ ok: boolean; description?: string }> {
+  if (!botToken || !chatId || !dataUrl) return { ok: false, description: 'Missing arguments' };
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) return { ok: false, description: 'Unsupported image format' };
+
+  const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+    return { ok: false, description: 'Image size out of range' };
+  }
+
+  const form = new FormData();
+  form.append('chat_id', chatId);
+  form.append('photo', new Blob([buffer], { type: mimeType }), `receipt.${ext}`);
+  form.append('caption', caption.slice(0, 1000));
+  if (replyMarkup) {
+    form.append('reply_markup', JSON.stringify(replyMarkup));
+  }
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(12_000),
+    });
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
+    return { ok: Boolean(res.ok && json?.ok), description: json?.description };
+  } catch (err) {
+    return { ok: false, description: err instanceof Error ? err.message : 'Network error' };
+  }
+}
+
+export async function forwardWebReceiptToSubBot(opts: {
+  state: AdminOperationalState;
+  referenceId: string;
+  fullName: string;
+  username?: string;
+  contact?: string;
+  plan: SubPlan;
+  amountUzs: number;
+  note?: string;
+  receiptImageDataUrl?: string;
+}): Promise<{ deliveredAdmins: number; usedSeparateSubBot: boolean }> {
+  const separateToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim();
+  const botToken = separateToken || (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const usedSeparateSubBot = Boolean(separateToken);
+
+  const now = Date.now();
+  const paidPlan: PaidPlanId =
+    opts.plan === '90d' || opts.plan === '180d' || opts.plan === '365d' ? opts.plan : '30d';
+  const days = PLAN_DAYS_PAID[paidPlan];
+  const prevAppr = opts.state.pendingApprovals[opts.referenceId];
+  const existingSub = opts.state.subscribers[opts.referenceId];
+
+  opts.state.pendingApprovals[opts.referenceId] = {
+    userId: opts.referenceId,
+    telegramChatId: /^\d{5,20}$/.test(opts.referenceId) ? opts.referenceId : prevAppr?.telegramChatId || '',
+    fullName: opts.fullName,
+    username: opts.username || prevAppr?.username || '',
+    plan: paidPlan,
+    days,
+    amountUzs: opts.amountUzs,
+    status: 'pending',
+    isPremium: Boolean(
+      prevAppr?.isPremium && prevAppr.subscriptionEndDate && prevAppr.subscriptionEndDate > now,
+    ),
+    subscriptionEndDate: prevAppr?.subscriptionEndDate ?? existingSub?.expiresAt ?? null,
+    receiptFileId: prevAppr?.receiptFileId || existingSub?.receiptFileId,
+    receiptNote:
+      opts.note ||
+      `Sayt orqali chek yuborildi (${PLAN_DAYS[opts.plan] || days} kunlik)${
+        opts.contact ? ` · Aloqa: ${opts.contact}` : ''
+      }`,
+    createdAt: prevAppr?.createdAt || now,
+    updatedAt: now,
+  };
+  schedulePersistAdminState();
+
+  if (!botToken) {
+    flushPersistAdminState();
+    return { deliveredAdmins: 0, usedSeparateSubBot };
+  }
+
+  const adminIds = getAdminIdList(opts.state);
+  const contactLine = opts.contact || (opts.username ? `@${opts.username}` : 'kiritilmagan');
+  const captionLines = [
+    '🧾 Yangi to‘lov cheki (sayt orqali)!',
+    `👤 Foydalanuvchi: ${opts.fullName}${opts.username ? ` (@${opts.username})` : ''}`,
+    `📞 Aloqa: ${contactLine}`,
+    `🆔 ID: ${opts.referenceId}`,
+    `📦 Tarif: ${getSubPlanLabel(opts.plan)} — ${formatAmountUzs(opts.amountUzs)}`,
+    ...(opts.note ? [`💬 Izoh: ${opts.note}`] : []),
+  ];
+  const caption = captionLines.join('\n').slice(0, 1000);
+
+  const callbackKey = encodeCallbackUserKey(opts.referenceId);
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: '✅ Tasdiqlash', callback_data: `approve_${callbackKey}_${days}` },
+        { text: '❌ Rad etish', callback_data: `reject_${callbackKey}` },
+      ],
+    ],
+  };
+
+  let deliveredAdmins = 0;
+  for (const aid of adminIds) {
+    let sent = false;
+    if (opts.receiptImageDataUrl) {
+      const photoRes = await sendTelegramPhotoFromDataUrl(
+        botToken,
+        aid,
+        opts.receiptImageDataUrl,
+        caption,
+        replyMarkup,
+      );
+      sent = photoRes.ok;
+    }
+    if (!sent) {
+      const msgRes = await callTelegramApi(botToken, 'sendMessage', {
+        chat_id: aid,
+        text: caption,
+        reply_markup: replyMarkup,
+      }).catch(() => ({ ok: false }));
+      sent = Boolean(msgRes.ok);
+    }
+    if (sent) deliveredAdmins += 1;
+  }
+
+  flushPersistAdminState();
+  return { deliveredAdmins, usedSeparateSubBot };
+}
+
 export async function rejectPendingSubscription(
   state: AdminOperationalState,
   userId: string,
@@ -373,26 +519,28 @@ export async function rejectPendingSubscription(
 ): Promise<PendingApprovalRecord | null> {
   const appr = state.pendingApprovals[userId];
   const link = state.telegramLinks[userId];
-  const tgId = appr?.telegramChatId || link?.telegramChatId || '';
-  if (!appr && !link) return null;
+  const directSub = state.subscribers[userId];
+  const tgId = appr?.telegramChatId || link?.telegramChatId || directSub?.telegramId || '';
+  if (!appr && !link && !directSub) return null;
 
   const now = Date.now();
   const updated: PendingApprovalRecord = {
     userId,
     telegramChatId: tgId,
-    fullName: appr?.fullName || link?.fullName || `Foydalanuvchi ${userId.slice(-4)}`,
-    username: appr?.username || link?.username || '',
+    fullName:
+      appr?.fullName || link?.fullName || directSub?.fullName || `Foydalanuvchi ${userId.slice(-4)}`,
+    username: appr?.username || link?.username || directSub?.username || '',
     plan: appr?.plan || '30d',
     days: appr?.days || 30,
     amountUzs: appr?.amountUzs || PLAN_PRICES['30d'],
     status: 'rejected',
     isPremium: false,
-    subscriptionEndDate: appr?.subscriptionEndDate ?? null,
-    receiptFileId: appr?.receiptFileId,
-    receiptNote: appr?.receiptNote,
+    subscriptionEndDate: appr?.subscriptionEndDate ?? directSub?.expiresAt ?? null,
+    receiptFileId: appr?.receiptFileId || directSub?.receiptFileId,
+    receiptNote: appr?.receiptNote || directSub?.receiptNote,
     approvedAt: now,
     approvedBy: rejectedBy,
-    createdAt: appr?.createdAt || now,
+    createdAt: appr?.createdAt || directSub?.createdAt || now,
     updatedAt: now,
   };
   state.pendingApprovals[userId] = updated;
@@ -415,12 +563,19 @@ export async function handleReceiptPhotoMessage(
   msg: {
     from?: { id?: number | string; first_name?: string; last_name?: string; username?: string };
     photo?: Array<{ file_id?: string }>;
+    document?: { file_id?: string; mime_type?: string; file_name?: string };
     caption?: string;
   },
   botToken: string,
   state: AdminOperationalState,
 ): Promise<boolean> {
-  if (!msg.from?.id || !Array.isArray(msg.photo) || msg.photo.length === 0) return false;
+  const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
+  const docMime = String(msg.document?.mime_type || '').toLowerCase();
+  const hasSupportedDoc = Boolean(
+    msg.document?.file_id &&
+      (docMime.startsWith('image/') || docMime === 'application/pdf'),
+  );
+  if (!msg.from?.id || (!hasPhoto && !hasSupportedDoc)) return false;
   const tgId = String(msg.from.id).replace(/[^\d]/g, '');
   if (!/^\d{5,20}$/.test(tgId)) return false;
 
@@ -431,8 +586,11 @@ export async function handleReceiptPhotoMessage(
     .replace(/^@+/, '')
     .replace(/[^A-Za-z0-9_]/g, '');
   const now = Date.now();
-  const biggest = msg.photo[msg.photo.length - 1];
-  const fileId = sanitizeString(biggest?.file_id, 180);
+  const biggest = hasPhoto ? msg.photo![msg.photo!.length - 1] : undefined;
+  const fileId = sanitizeString(
+    hasPhoto ? biggest?.file_id : msg.document?.file_id,
+    180,
+  );
   const existing = state.subscribers[tgId];
 
   let linkedUserId = existing?.siteUserId || '';
@@ -518,13 +676,23 @@ export async function handleReceiptPhotoMessage(
 
     for (const aid of adminIds) {
       if (fileId) {
-        const photoRes = await callTelegramApi(botToken, 'sendPhoto', {
-          chat_id: aid,
-          photo: fileId,
-          caption: captionLines.join('\n').slice(0, 1000),
-          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-        }).catch(() => ({ ok: false }));
-        if (photoRes.ok) continue;
+        if (hasPhoto) {
+          const photoRes = await callTelegramApi(botToken, 'sendPhoto', {
+            chat_id: aid,
+            photo: fileId,
+            caption: captionLines.join('\n').slice(0, 1000),
+            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+          }).catch(() => ({ ok: false }));
+          if (photoRes.ok) continue;
+        } else {
+          const docRes = await callTelegramApi(botToken, 'sendDocument', {
+            chat_id: aid,
+            document: fileId,
+            caption: captionLines.join('\n').slice(0, 1000),
+            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+          }).catch(() => ({ ok: false }));
+          if (docRes.ok) continue;
+        }
       }
       await callTelegramApi(botToken, 'sendMessage', {
         chat_id: aid,
