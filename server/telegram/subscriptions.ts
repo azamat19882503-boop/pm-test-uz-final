@@ -131,23 +131,22 @@ export function buildPaymentDetailsText(plan: SubPlan, state: AdminOperationalSt
   const holderLabel = escapeTelegramHtml(cardHolder || 'Nishanov Azamat');
   const cardLines = cardNumber
     ? [
-        `💳 Karta raqami: <code>${formattedCard}</code>`,
+        `💳 To‘lov kartasi: <code>${formattedCard}</code>`,
         `👤 Karta egasi: ${holderLabel}`,
       ]
     : [
-        '💳 Karta raqami: hozircha sozlanmagan.',
+        '💳 To‘lov kartasi: hozircha sozlanmagan.',
         ...(cardHolder ? [`👤 Karta egasi: ${holderLabel}`] : []),
         'Iltimos, administrator bilan bog‘laning.',
       ];
 
   return [
-    '💳 <b>To‘lov ma’lumotlari</b>',
-    '',
     `📦 Tanlangan tarif: ${planLabel}`,
-    `💰 To‘lov summasi: <b>${escapeTelegramHtml(formatAmountUzs(PLAN_PRICES[plan]))}</b>`,
+    `💰 Narxi: ${escapeTelegramHtml(formatAmountUzs(PLAN_PRICES[plan]))}`,
+    '',
     ...cardLines,
     '',
-    'To‘lovni amalga oshirgach, chek rasmini (skrinshotini) shu yerga rasm sifatida yuboring.',
+    '📸 To‘lovni amalga oshirgach, chek rasmini shu yerga yuboring:',
   ].join('\n');
 }
 
@@ -268,19 +267,14 @@ export async function handleSubStartDeepLink(
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
       text: [
-        `Assalomu alaykum, ${fullName}!`,
-        '',
+        `Assalomu alaykum, ${escapeTelegramHtml(fullName)}!`,
         'Sizning akkauntingiz botga muvaffaqiyatli bog‘landi.',
-        `Tanlangan tarif: ${PLAN_LABELS_UZ[plan]}`,
-        `To‘lov summasi: ${formatAmountUzs(amountUzs)}`,
         '',
-        'Karta raqami va karta egasini ko‘rish uchun quyidagi «To‘lovga o‘tish» tugmasini bosing:',
+        buildPaymentDetailsText(plan, state),
       ].join('\n'),
+      parse_mode: 'HTML',
       reply_markup: {
-        inline_keyboard: [
-          [{ text: '💳 To‘lovga o‘tish', callback_data: `pay:${plan}` }],
-          [{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }],
-        ],
+        inline_keyboard: [[{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }]],
       },
     }).catch(() => undefined);
   }

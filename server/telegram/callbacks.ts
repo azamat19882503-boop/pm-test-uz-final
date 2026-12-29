@@ -10,7 +10,6 @@ import {
 import {
   activateApprovedSubscription,
   buildPaymentDetailsText,
-  formatAmountUzs,
   getSubPlanLabel,
   rejectPendingSubscription,
   resolveCallbackUserKey,
@@ -147,7 +146,7 @@ export async function handleUserTariffCallbackQuery(
       expiresAt: state.subscribers[tgId]?.expiresAt ?? null,
       accessCode: state.subscribers[tgId]?.accessCode || '',
       deviceLabel: state.subscribers[tgId]?.deviceLabel || '',
-      receiptNote: `${planLabel} tanlandi, to‘lovga o‘tish kutilmoqda`,
+      receiptNote: `${planLabel} — karta ma’lumotlari yuborildi, chek kutilmoqda`,
       contact: state.subscribers[tgId]?.contact,
       siteUserId: state.subscribers[tgId]?.siteUserId,
       discountEligible: true,
@@ -156,17 +155,10 @@ export async function handleUserTariffCallbackQuery(
     if (botToken) {
       await callTelegramApi(botToken, 'sendMessage', {
         chat_id: tgId,
-        text: [
-          `📦 Tanlangan tarif: ${planLabel}`,
-          `💰 Narxi: ${formatAmountUzs(PLAN_PRICES[plan])}`,
-          '',
-          'To‘lov karta raqami va karta egasini ko‘rish uchun quyidagi tugmani bosing:',
-        ].join('\n'),
+        text: buildPaymentDetailsText(plan, state),
+        parse_mode: 'HTML',
         reply_markup: {
-          inline_keyboard: [
-            [{ text: '💳 To‘lovga o‘tish', callback_data: `pay:${plan}` }],
-            [{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }],
-          ],
+          inline_keyboard: [[{ text: '⬅️ Boshqa tarif tanlash', callback_data: 'show_plans' }]],
         },
       }).catch(() => undefined);
       await callTelegramApi(botToken, 'answerCallbackQuery', {
