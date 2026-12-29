@@ -637,11 +637,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
       }).catch(() => ({ ok: false, status: 500, description: 'Tarmoq xatosi' }));
       if (r.ok) {
         await callTelegramApi(adminToken, 'setChatMenuButton', {
-          menu_button: {
-            type: 'web_app',
-            text: 'PM-Ustoz',
-            web_app: { url: origin },
-          },
+          menu_button: { type: 'default' },
         }).catch(() => undefined);
       }
       results.adminBot = {
@@ -659,11 +655,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
       }).catch(() => ({ ok: false, status: 500, description: 'Tarmoq xatosi' }));
       if (r.ok) {
         await callTelegramApi(subToken, 'setChatMenuButton', {
-          menu_button: {
-            type: 'web_app',
-            text: 'PM-Ustoz',
-            web_app: { url: origin },
-          },
+          menu_button: { type: 'default' },
         }).catch(() => undefined);
       }
       results.subBot = {

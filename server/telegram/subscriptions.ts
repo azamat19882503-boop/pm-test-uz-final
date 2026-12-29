@@ -19,6 +19,44 @@ import {
 import { extractBearerToken, verifyFirebaseIdToken } from '../firebaseToken.js';
 
 const SHORT_CALLBACK_KEYS = new Map<string, string>();
+export const DEFAULT_WEB_APP_URL = 'https://pm-test.uz';
+
+export function resolveWebAppUrl(): string {
+  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  return envUrl.startsWith('https://') ? envUrl : DEFAULT_WEB_APP_URL;
+}
+
+export function isSubscriberActive(
+  sub: { status?: string; expiresAt?: number | null } | undefined,
+  now = Date.now(),
+): boolean {
+  return Boolean(sub && sub.status === 'active' && (sub.expiresAt === null || (sub.expiresAt ?? 0) > now));
+}
+
+export async function resetChatMenuButtonToDefault(botToken: string, chatId: string): Promise<void> {
+  if (!botToken || !/^\d{5,20}$/.test(chatId)) return;
+  await callTelegramApi(botToken, 'setChatMenuButton', {
+    chat_id: chatId,
+    menu_button: { type: 'default' },
+  }).catch(() => undefined);
+}
+
+export async function enableChatWebAppMenuButton(
+  botToken: string,
+  chatId: string,
+  webAppUrl?: string,
+): Promise<void> {
+  if (!botToken || !/^\d{5,20}$/.test(chatId)) return;
+  const targetUrl = (webAppUrl || '').trim() || resolveWebAppUrl();
+  await callTelegramApi(botToken, 'setChatMenuButton', {
+    chat_id: chatId,
+    menu_button: {
+      type: 'web_app',
+      text: 'Testlarni ochish',
+      web_app: { url: targetUrl },
+    },
+  }).catch(() => undefined);
+}
 
 export type PaidPlanId = '30d' | '90d' | '180d' | '365d';
 export type PaidPlanDays = 30 | 90 | 180 | 365;
@@ -225,6 +263,9 @@ export async function handleSubStartDeepLink(
   schedulePersistAdminState();
 
   if (botToken) {
+    if (!isSubscriberActive(state.subscribers[tgId], now)) {
+      await resetChatMenuButtonToDefault(botToken, tgId);
+    }
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
       text: [
@@ -313,9 +354,14 @@ export async function activateApprovedSubscription(
   schedulePersistAdminState();
 
   if (botToken && /^\d{5,20}$/.test(tgId)) {
+    const targetUrl = resolveWebAppUrl();
+    await enableChatWebAppMenuButton(botToken, tgId, targetUrl);
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
       text: `Tabriklaymiz! Obunangiz muvaffaqiyatli faollashtirildi. Saytga kirib barcha testlardan foydalanishingiz mumkin!\n\nAmal qilish muddati: ${formatDateUz(subscriptionEndDate)} gacha.`,
+      reply_markup: {
+        inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: targetUrl } }]],
+      },
     }).catch(() => undefined);
   }
   return updated;

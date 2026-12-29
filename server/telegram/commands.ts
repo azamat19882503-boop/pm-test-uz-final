@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import {
   callTelegramApi,
   flushPersistAdminState,
+  getAdminIdList,
   loadAdminState,
   PLAN_PRICES,
   resolvePublicOrigin,
@@ -14,6 +15,8 @@ import { handleApprovalCallbackQuery, handleUserTariffCallbackQuery } from './ca
 import {
   handleReceiptPhotoMessage,
   handleSubStartDeepLink,
+  isSubscriberActive,
+  resetChatMenuButtonToDefault,
   sendSubTariffMenu,
 } from './subscriptions.js';
 
@@ -167,35 +170,51 @@ export async function handleTelegramSubWebhookUpdate(
         schedulePersistAdminState();
       }
       if (subToken) {
-        if (loginApproved && webAppUrl) {
-          await callTelegramApi(subToken, 'sendMessage', {
-            chat_id: tgId,
-            text: `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz yoki quyidagi tugma orqali PM-Ustoz ilovasini shu yerning o‘zida ochishingiz mumkin!`,
-            reply_markup: {
-              inline_keyboard: [[{ text: 'PM-Ustoz saytini ochish', web_app: { url: webAppUrl } }]],
-            },
-          }).catch(() => undefined);
+        const currentSub = state.subscribers[tgId];
+        const hasActiveSub = isSubscriberActive(currentSub, now);
+        if (!hasActiveSub) {
+          await resetChatMenuButtonToDefault(subToken, tgId);
         }
 
-        if (state.subscribers[tgId]?.contact) {
-          await sendSubTariffMenu(
-            subToken,
-            tgId,
-            loginApproved
-              ? 'Obuna tariflaridan birini tanlang:'
-              : `Assalomu alaykum, ${fullName}!\nQuyidagi obuna tariflaridan birini tanlang:`,
-          );
-        } else {
+        if (!currentSub?.contact) {
           await callTelegramApi(subToken, 'sendMessage', {
             chat_id: tgId,
-            text: `Assalomu alaykum, ${fullName}!\nPM-Ustoz obuna tariflarini ko‘rish uchun avval kontaktingizni ulashing:`,
+            text: loginApproved
+              ? `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi. Davom etish va obuna tariflarini ko‘rish uchun avval kontaktingizni ulashing:`
+              : `Assalomu alaykum, ${fullName}!\nPM-Ustoz obuna tariflarini ko‘rish uchun avval kontaktingizni ulashing:`,
             reply_markup: {
               keyboard: [[{ text: '📞 Kontakt ulashish', request_contact: true }]],
               resize_keyboard: true,
               one_time_keyboard: true,
             },
           }).catch(() => undefined);
+          return;
         }
+
+        if (loginApproved) {
+          const canOpenWebApp = hasActiveSub && Boolean(webAppUrl);
+          await callTelegramApi(subToken, 'sendMessage', {
+            chat_id: tgId,
+            text: canOpenWebApp
+              ? `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz yoki quyidagi tugma orqali testlarni shu yerning o‘zida ochishingiz mumkin!`
+              : `Assalomu alaykum, ${fullName}!\nSaytga kirishingiz tasdiqlandi — endi brauzerga qaytishingiz mumkin.`,
+            ...(canOpenWebApp
+              ? {
+                  reply_markup: {
+                    inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: webAppUrl } }]],
+                  },
+                }
+              : {}),
+          }).catch(() => undefined);
+        }
+
+        await sendSubTariffMenu(
+          subToken,
+          tgId,
+          loginApproved
+            ? 'Obuna tariflaridan birini tanlang:'
+            : `Assalomu alaykum, ${fullName}!\nQuyidagi obuna tariflaridan birini tanlang:`,
+        );
       }
       return;
     }
@@ -259,14 +278,24 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
     if (subHandled) return res.json({ ok: true });
     const webAppUrl = resolvePublicOrigin(req);
     const loginApproved = approvePendingTelegramLogin(text, msg.from);
-    const replyMarkup = webAppUrl
+    const isAdminCaller = getAdminIdList(state).includes(chatId);
+    const hasActiveSub = isSubscriberActive(state.subscribers[chatId]);
+    const canShowWebApp = Boolean(webAppUrl && (isAdminCaller || hasActiveSub));
+    if (!canShowWebApp) {
+      await resetChatMenuButtonToDefault(adminToken, chatId);
+    }
+    const replyMarkup = canShowWebApp
       ? {
-          inline_keyboard: [[{ text: 'PM-Ustoz saytini ochish', web_app: { url: webAppUrl } }]],
+          inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: webAppUrl } }]],
         }
       : undefined;
     const welcomeText = loginApproved
-      ? `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi. Quyidagi tugma orqali saytni Telegram ichida ham ochishingiz mumkin:`
-      : `Salom, ${fromName}! PM-Ustoz platformasini ochish uchun quyidagi tugmani bosing.\n\nShuningdek, menga istalgan Quiz yoki matnli savolni forward qilsangiz, u avtomatik Admin paneldagi "Telegramdan kelganlar" qoralamalariga tushadi.`;
+      ? canShowWebApp
+        ? `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi. Quyidagi tugma orqali saytni Telegram ichida ham ochishingiz mumkin:`
+        : `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi.`
+      : canShowWebApp
+        ? `Salom, ${fromName}! PM-Ustoz platformasini ochish uchun quyidagi tugmani bosing.\n\nShuningdek, menga istalgan Quiz yoki matnli savolni forward qilsangiz, u avtomatik Admin paneldagi "Telegramdan kelganlar" qoralamalariga tushadi.`
+        : `Salom, ${fromName}! Menga istalgan Quiz yoki matnli savolni forward qilsangiz, u avtomatik Admin paneldagi "Telegramdan kelganlar" qoralamalariga tushadi.`;
     callTelegramApi(adminToken, 'sendMessage', {
       chat_id: chatId,
       text: welcomeText,

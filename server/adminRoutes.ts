@@ -27,6 +27,7 @@ import {
   activateApprovedSubscription,
   rejectPendingSubscription,
 } from './telegramBot.js';
+import { enableChatWebAppMenuButton, resolveWebAppUrl } from './telegram/subscriptions.js';
 
 export function registerAdminRoutes(app: Express): void {
   app.use(
@@ -317,7 +318,7 @@ export function registerAdminRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/admin/subscribers/activate', (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/activate', async (req: Request, res: Response) => {
     const telegramId = sanitizeString(req.body?.telegramId, 24).replace(/[^\d]/g, '');
     if (!/^\d{5,20}$/.test(telegramId)) {
       return res.status(400).json({ error: 'Telegram ID 5–20 xonali raqam bo‘lishi kerak.' });
@@ -385,9 +386,14 @@ export function registerAdminRoutes(app: Express): void {
                 : plan === '365d'
                   ? '365 kunlik (Yillik)'
                   : 'Cheksiz';
+      const targetUrl = resolveWebAppUrl();
+      await enableChatWebAppMenuButton(subToken, telegramId, targetUrl);
       callTelegramApi(subToken, 'sendMessage', {
         chat_id: telegramId,
         text: `PM-Ustoz obunangiz faollashtirildi!\nTarif: ${planLabel}\nKirish kodingiz: ${record.accessCode}\nSaytga kirish uchun ushbu kodni saqlang.`,
+        reply_markup: {
+          inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: targetUrl } }]],
+        },
       }).catch(() => undefined);
     }
 
