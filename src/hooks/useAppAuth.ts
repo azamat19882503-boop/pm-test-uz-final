@@ -5,6 +5,7 @@ import {
   auth,
   checkIsAdmin,
   ensureUserProfile,
+  isFirebaseConfigured,
   recordAiExplanationUsage,
   signInWithGoogle,
   signOutUser,
@@ -174,6 +175,15 @@ export function useAppAuth({
   }, [userProfile, handleTelegramSession]);
 
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthUser(null);
+      setUserProfile(null);
+      setIsAdmin(false);
+      onAdminStudentsClearRef.current();
+      void refreshPublicData(false);
+      setAuthReady(true);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
       setAuthBannerError('');
@@ -261,6 +271,10 @@ export function useAppAuth({
       } else if (code === 'auth/web-storage-unsupported') {
         setAuthBannerError(
           'Brauzerda cookie/xotira bloklangan (auth/web-storage-unsupported). Saytni alohida oynada oching yoki cookie’larga ruxsat bering.',
+        );
+      } else if (code === 'auth/invalid-api-key') {
+        setAuthBannerError(
+          'Firebase hali sozlanmagan (VITE_FIREBASE_*). Google kirishni yoqish uchun Firebase sozlamalarini qo‘shing yoki mehmon rejimida davom eting.',
         );
       } else {
         setAuthBannerError(

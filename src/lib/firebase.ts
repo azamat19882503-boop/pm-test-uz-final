@@ -92,9 +92,14 @@ const firebaseConfig = {
   ),
 };
 
-const app = initializeApp(firebaseConfig);
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
+);
+
+const app = isFirebaseConfigured ? initializeApp(firebaseConfig) : null;
 
 function createFirestoreDb() {
+  if (!app) return null;
   const dbId = firebaseConfig.firestoreDatabaseId || undefined;
   try {
     return initializeFirestore(
@@ -112,8 +117,8 @@ function createFirestoreDb() {
   }
 }
 
-export const db = createFirestoreDb();
-export const auth = getAuth(app);
+export const db = createFirestoreDb() as ReturnType<typeof getFirestore>;
+export const auth = app ? getAuth(app) : (null as unknown as ReturnType<typeof getAuth>);
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -173,6 +178,7 @@ export function handleFirestoreError(
 const CONN_CHECK_SESSION_KEY = 'pm_fb_conn_checked_v1';
 
 export async function testConnection(): Promise<void> {
+  if (!isFirebaseConfigured || !db) return;
   try {
     if (typeof window !== 'undefined' && window.sessionStorage.getItem(CONN_CHECK_SESSION_KEY) === '1') {
       return;
@@ -189,11 +195,17 @@ export async function testConnection(): Promise<void> {
 }
 
 export async function signInWithGoogle(): Promise<User> {
+  if (!isFirebaseConfigured || !auth) {
+    const err = new Error('Firebase is not configured.');
+    (err as Error & { code?: string }).code = 'auth/invalid-api-key';
+    throw err;
+  }
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
 }
 
 export async function signOutUser(): Promise<void> {
+  if (!isFirebaseConfigured || !auth) return;
   await firebaseSignOut(auth);
 }
 
@@ -210,6 +222,7 @@ export async function checkIsAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
   const email = (user.email || '').trim().toLowerCase();
   if (ADMIN_EMAILS.some((adminEmail) => adminEmail.toLowerCase() === email)) return true;
+  if (!isFirebaseConfigured || !db) return false;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists();
@@ -747,6 +760,9 @@ export function writeCachedQuestions(
 export async function fetchSystemMetadata(opts?: {
   forceRefresh?: boolean;
 }): Promise<SystemMetadataInfo> {
+  if (!isFirebaseConfigured || !db) {
+    return { questionsVersion: 1, liveActivityEnabled: false, updatedAtMs: 0 };
+  }
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<SystemMetadataInfo>(CACHE_SYSTEM_META_KEY, CACHE_TTL_12_HOURS);
     if (cached !== null) return cached;
@@ -840,6 +856,7 @@ export async function setLiveActivityEnabled(
   enabled: boolean,
   adminUid?: string,
 ): Promise<boolean> {
+  if (!isFirebaseConfigured || !db) return enabled;
   const uid = adminUid || auth.currentUser?.uid || '';
   const metaRef = doc(db, 'system', 'metadata');
   try {
@@ -876,6 +893,7 @@ export async function setLiveActivityEnabled(
 export async function fetchPublicActivities(opts?: {
   forceRefresh?: boolean;
 }): Promise<PublicActivity[]> {
+  if (!isFirebaseConfigured || !db) return [];
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<PublicActivity[]>(CACHE_PUBLIC_ACTIVITIES_KEY, CACHE_TTL_15_MIN);
     if (cached) return cached;
@@ -936,6 +954,7 @@ export async function fetchPublishedQuestions(opts?: {
   forceRefresh?: boolean;
   preferIndexedDbCache?: boolean;
 }): Promise<Question[]> {
+  if (!isFirebaseConfigured || !db) return [];
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<Question[]>(CACHE_PUBLISHED_Q_KEY, CACHE_TTL_24_HOURS);
     if (cached && cached.length > 0) return cached;
@@ -971,6 +990,7 @@ export async function fetchAllQuestionsForAdmin(opts?: {
   forceRefresh?: boolean;
   preferIndexedDbCache?: boolean;
 }): Promise<Question[]> {
+  if (!isFirebaseConfigured || !db) return [];
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<Question[]>(CACHE_ADMIN_Q_KEY, CACHE_TTL_24_HOURS);
     if (cached && cached.length > 0) return cached;
@@ -1334,6 +1354,7 @@ export async function seedStarterQuestionsToDb(
 export async function fetchLeaderboard(opts?: {
   forceRefresh?: boolean;
 }): Promise<LeaderboardEntry[]> {
+  if (!isFirebaseConfigured || !db) return [];
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<LeaderboardEntry[]>(CACHE_LEADERBOARD_KEY, CACHE_TTL_15_MIN);
     if (cached) return cached;
@@ -1357,6 +1378,7 @@ export async function fetchLeaderboard(opts?: {
 export async function fetchStudentsForAdmin(opts?: {
   forceRefresh?: boolean;
 }): Promise<UserProfile[]> {
+  if (!isFirebaseConfigured || !db) return [];
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<UserProfile[]>(CACHE_STUDENTS_KEY, CACHE_TTL_15_MIN);
     if (cached) return cached;
@@ -1373,6 +1395,7 @@ export async function fetchStudentsForAdmin(opts?: {
 }
 
 export async function fetchUserSessions(uid: string): Promise<SessionRecord[]> {
+  if (!isFirebaseConfigured || !db) return [];
   try {
     const q = query(
       collection(db, 'sessions'),
@@ -1424,6 +1447,7 @@ export async function createQuestionReportInDb(params: {
 export async function fetchQuestionReportsForAdmin(opts?: {
   forceRefresh?: boolean;
 }): Promise<QuestionReport[]> {
+  if (!isFirebaseConfigured || !db) return [];
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<QuestionReport[]>(CACHE_REPORTS_KEY, CACHE_TTL_15_MIN);
     if (cached) return cached;
@@ -1470,6 +1494,7 @@ export async function deleteQuestionReportInDb(reportId: string): Promise<void> 
 }
 
 export async function fetchAdminUids(opts?: { forceRefresh?: boolean }): Promise<string[]> {
+  if (!isFirebaseConfigured || !db) return [];
   if (!opts?.forceRefresh) {
     const cached = readTtlCache<string[]>(CACHE_ADMIN_UIDS_KEY, CACHE_TTL_30_MIN);
     if (cached) return cached;
