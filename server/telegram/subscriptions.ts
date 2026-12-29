@@ -22,8 +22,7 @@ const SHORT_CALLBACK_KEYS = new Map<string, string>();
 export const DEFAULT_WEB_APP_URL = 'https://pm-test.uz';
 
 export function resolveWebAppUrl(): string {
-  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  return envUrl.startsWith('https://') ? envUrl : DEFAULT_WEB_APP_URL;
+  return DEFAULT_WEB_APP_URL;
 }
 
 export function isSubscriberActive(
@@ -297,8 +296,9 @@ export async function activateApprovedSubscription(
 ): Promise<PendingApprovalRecord | null> {
   const appr = state.pendingApprovals[userId];
   const link = state.telegramLinks[userId];
-  const tgId = appr?.telegramChatId || link?.telegramChatId || '';
-  if (!appr && !link) return null;
+  const directSub = state.subscribers[userId];
+  const tgId = appr?.telegramChatId || link?.telegramChatId || directSub?.telegramId || '';
+  if (!appr && !link && !directSub) return null;
 
   const now = Date.now();
   const plan: PaidPlanId =
@@ -306,14 +306,17 @@ export async function activateApprovedSubscription(
   const existingEnd =
     appr?.subscriptionEndDate && appr.subscriptionEndDate > now
       ? appr.subscriptionEndDate
-      : now;
+      : directSub?.expiresAt && directSub.expiresAt > now
+        ? directSub.expiresAt
+        : now;
   const subscriptionEndDate = existingEnd + days * 24 * 60 * 60 * 1000;
 
   const updated: PendingApprovalRecord = {
     userId,
     telegramChatId: tgId,
-    fullName: appr?.fullName || link?.fullName || `Foydalanuvchi ${userId.slice(-4)}`,
-    username: appr?.username || link?.username || '',
+    fullName:
+      appr?.fullName || link?.fullName || directSub?.fullName || `Foydalanuvchi ${userId.slice(-4)}`,
+    username: appr?.username || link?.username || directSub?.username || '',
     plan,
     days,
     amountUzs: PLAN_PRICES[plan],
@@ -469,25 +472,24 @@ export async function handleReceiptPhotoMessage(
     discountEligible: false,
   };
 
-  if (linkedUserId) {
-    const prevAppr = state.pendingApprovals[linkedUserId];
-    state.pendingApprovals[linkedUserId] = {
-      userId: linkedUserId,
-      telegramChatId: tgId,
-      fullName,
-      username,
-      plan: prevAppr?.plan || paidPlan,
-      days: prevAppr?.days || days,
-      amountUzs: prevAppr?.amountUzs || PLAN_PRICES[paidPlan],
-      status: 'pending',
-      isPremium: Boolean(prevAppr?.isPremium && prevAppr.subscriptionEndDate && prevAppr.subscriptionEndDate > now),
-      subscriptionEndDate: prevAppr?.subscriptionEndDate ?? null,
-      receiptFileId: fileId,
-      receiptNote: sanitizeString(msg.caption, 200) || 'Telegram orqali chek rasmi yuborildi',
-      createdAt: prevAppr?.createdAt || now,
-      updatedAt: now,
-    };
-  }
+  const approvalKey = linkedUserId || tgId;
+  const prevAppr = state.pendingApprovals[approvalKey];
+  state.pendingApprovals[approvalKey] = {
+    userId: approvalKey,
+    telegramChatId: tgId,
+    fullName,
+    username,
+    plan: prevAppr?.plan || paidPlan,
+    days: prevAppr?.days || days,
+    amountUzs: prevAppr?.amountUzs || PLAN_PRICES[paidPlan],
+    status: 'pending',
+    isPremium: Boolean(prevAppr?.isPremium && prevAppr.subscriptionEndDate && prevAppr.subscriptionEndDate > now),
+    subscriptionEndDate: prevAppr?.subscriptionEndDate ?? null,
+    receiptFileId: fileId,
+    receiptNote: sanitizeString(msg.caption, 200) || 'Telegram orqali chek rasmi yuborildi',
+    createdAt: prevAppr?.createdAt || now,
+    updatedAt: now,
+  };
   schedulePersistAdminState();
 
   if (botToken) {
@@ -497,7 +499,7 @@ export async function handleReceiptPhotoMessage(
     }).catch(() => undefined);
 
     const adminIds = getAdminIdList(state);
-    const activeApproval = linkedUserId ? state.pendingApprovals[linkedUserId] : undefined;
+    const activeApproval = state.pendingApprovals[approvalKey];
     const planLabel = PLAN_LABELS_UZ[activeApproval?.plan || paidPlan];
     const targetDays = activeApproval?.days || days;
     const captionLines = [
@@ -509,17 +511,15 @@ export async function handleReceiptPhotoMessage(
       ...(msg.caption ? [`💬 Izoh: ${sanitizeString(msg.caption, 180)}`] : []),
     ];
 
-    const callbackKey = linkedUserId ? encodeCallbackUserKey(linkedUserId) : '';
-    const replyMarkup = linkedUserId
-      ? {
-          inline_keyboard: [
-            [
-              { text: '✅ Tasdiqlash', callback_data: `approve_${callbackKey}_${targetDays}` },
-              { text: '❌ Rad etish', callback_data: `reject_${callbackKey}` },
-            ],
-          ],
-        }
-      : undefined;
+    const callbackKey = encodeCallbackUserKey(approvalKey);
+    const replyMarkup = {
+      inline_keyboard: [
+        [
+          { text: '✅ Tasdiqlash', callback_data: `approve_${callbackKey}_${targetDays}` },
+          { text: '❌ Rad etish', callback_data: `reject_${callbackKey}` },
+        ],
+      ],
+    };
 
     for (const aid of adminIds) {
       if (fileId) {
