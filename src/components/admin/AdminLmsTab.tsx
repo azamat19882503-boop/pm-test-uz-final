@@ -50,17 +50,17 @@ export function AdminLmsTab({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <form
           onSubmit={handleCreateAssignment}
-          className="lg:col-span-5 card-soft rounded-3xl p-6 space-y-4"
+          className="lg:col-span-5 rounded-2xl border border-[#DCE6F5] bg-white p-5 space-y-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-lg font-bold text-[#10203A] flex items-center gap-2">
-              <ClipboardList className="w-5 h-5 text-[#2563EB]" />
+            <h3 className="font-display text-base font-bold text-[#0F1E3A] flex items-center gap-2">
+              <ClipboardList className="w-4 h-4 text-[#0F62FE]" />
               Yangi uyga vazifa berish
-            </h2>
+            </h3>
           </div>
 
           <label className="block space-y-1 text-xs font-medium text-slate-600">
@@ -165,7 +165,7 @@ export function AdminLmsTab({
 
         <div className="lg:col-span-7 space-y-4">
           {assignments.length === 0 ? (
-            <div className="card-soft rounded-3xl p-10 text-center space-y-2">
+            <div className="rounded-2xl border border-[#DCE6F5] bg-white p-10 text-center space-y-2">
               <ClipboardList className="w-8 h-8 text-slate-300 mx-auto" />
               <div className="font-display font-bold text-base text-[#10203A]">
                 Hozircha faol vazifalar yo‘q
@@ -181,7 +181,7 @@ export function AdminLmsTab({
               const tgText = `Uyga vazifa (${hw.groupName}): ${hw.title}\nFan: ${subjText} · ${hw.questionCount} ta savol\nMuddat: ${hw.dueDate}${hw.note ? `\nIzoh: ${hw.note}` : ''}\nTopshirganlar: ${hw.completedCount}/${hw.totalStudents} o‘quvchi`;
 
               return (
-                <div key={hw.id} className="card-soft rounded-2xl p-5 space-y-3">
+                <div key={hw.id} className="rounded-2xl border border-[#DCE6F5] bg-white p-5 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-[#2563EB]">

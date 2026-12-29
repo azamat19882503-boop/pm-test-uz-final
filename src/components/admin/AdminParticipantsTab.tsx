@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
-  CheckCircle2,
   ClipboardList,
   FileSpreadsheet,
   Gauge,
@@ -26,9 +25,10 @@ interface AdminParticipantsTabProps {
   onUpdateReportStatus: (id: string, status: ReportStatus) => Promise<void>;
   onDeleteReport: (id: string) => Promise<void>;
   onEditQuestion: (q: Question) => void;
+  onOpenReports?: () => void;
 }
 
-type SubTab = 'results' | 'ranking' | 'hardest' | 'qa';
+type SubTab = 'results' | 'ranking' | 'hardest';
 
 function formatDuration(sec: number): string {
   if (sec <= 0) return '—';
@@ -51,9 +51,10 @@ export function AdminParticipantsTab({
   loading,
   onRefresh,
   onDeleteAttempt,
-  onUpdateReportStatus,
-  onDeleteReport,
+  onUpdateReportStatus: _onUpdateReportStatus,
+  onDeleteReport: _onDeleteReport,
   onEditQuestion,
+  onOpenReports,
 }: AdminParticipantsTabProps) {
   const [subTab, setSubTab] = useState<SubTab>('results');
   const [search, setSearch] = useState('');
@@ -165,14 +166,13 @@ export function AdminParticipantsTab({
                 { id: 'results', label: 'Barcha natijalar' },
                 { id: 'ranking', label: 'Reyting' },
                 { id: 'hardest', label: 'Eng qiyin savollar' },
-                { id: 'qa', label: `QA xabarlar (${openReportsCount})` },
               ] as Array<{ id: SubTab; label: string }>
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id)}
-                className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   subTab === t.id
                     ? 'bg-[#0F62FE] text-white shadow-xs'
                     : 'text-[#3B4C66] hover:text-[#0F1E3A]'
@@ -182,6 +182,16 @@ export function AdminParticipantsTab({
               </button>
             ))}
           </div>
+          {onOpenReports && openReportsCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenReports}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[12px] font-semibold text-amber-800 whitespace-nowrap cursor-pointer"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" />
+              <span>Xato xabarlari ({openReportsCount})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => exportResultsCsv(filteredAttempts)}
@@ -410,11 +420,13 @@ export function AdminParticipantsTab({
                   className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F9FBFE]"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 text-[11px] font-bold text-[#5B6B82]">
-                      <span>#{idx + 1}</span>
-                      <span className="px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0F62FE]">
+                    <div className="flex items-center gap-2 text-[11.5px] text-[#5B6B82]">
+                      <span className="font-mono tabular-nums font-semibold">#{idx + 1}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-[#0F62FE]">
                         {item.question.subject}
                       </span>
+                      <span aria-hidden="true">·</span>
                       <span>{item.question.topic}</span>
                     </div>
                     <p className="text-[13.5px] font-semibold text-[#0F1E3A] mt-1 line-clamp-2">
@@ -445,64 +457,6 @@ export function AdminParticipantsTab({
         </div>
       )}
 
-      {subTab === 'qa' && (
-        <div className="rounded-xl border border-[#E2EAF5] overflow-hidden">
-          {reports.length === 0 ? (
-            <div className="py-10 text-center text-[13px] text-[#6C7E98]">
-              Savollar bo‘yicha xatolik xabarlari (QA) hozircha yo‘q.
-            </div>
-          ) : (
-            <div className="divide-y divide-[#EEF3FA]">
-              {reports.map((rep) => (
-                <div key={rep.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
-                          rep.status === 'open'
-                            ? 'bg-[#FEF3C7] text-[#B45309]'
-                            : rep.status === 'resolved'
-                              ? 'bg-[#E6F7EE] text-[#15803D]'
-                              : 'bg-[#F1F5F9] text-[#475569]'
-                        }`}
-                      >
-                        {rep.status === 'open' ? (
-                          <AlertTriangle className="h-3 w-3" />
-                        ) : (
-                          <CheckCircle2 className="h-3 w-3" />
-                        )}
-                        {rep.status === 'open' ? 'Ochiq' : rep.status === 'resolved' ? 'Hal etildi' : 'Rad etildi'}
-                      </span>
-                      <span className="font-semibold text-[#0F1E3A]">{rep.reporterName}</span>
-                      <span className="text-[#6C7E98]">· {rep.reason}</span>
-                    </div>
-                    <p className="text-[13px] font-semibold text-[#1E293B] mt-1">{rep.questionPrompt}</p>
-                    {rep.note && <p className="text-[12px] text-[#5B6B82] mt-0.5">Izoh: {rep.note}</p>}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {rep.status === 'open' && (
-                      <button
-                        type="button"
-                        onClick={() => onUpdateReportStatus(rep.id, 'resolved')}
-                        className="px-3 py-1.5 rounded-lg bg-[#16A34A] text-white text-[12px] font-semibold hover:bg-[#15803D] cursor-pointer"
-                      >
-                        Hal etildi
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onDeleteReport(rep.id)}
-                      className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[#E2EAF5] text-[#7C8EA8] hover:text-[#DC2626] cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

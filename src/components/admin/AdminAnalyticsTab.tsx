@@ -62,36 +62,35 @@ export function AdminAnalyticsTab({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {onToggleLiveActivity && (
-        <div className="card-soft rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="rounded-2xl border border-[#DCE6F5] bg-white px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <div
-              className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+              className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${
                 liveActivityEnabled
                   ? 'bg-[#E6F7EE] text-[#15803D]'
                   : 'bg-[#F1F5F9] text-[#64748B]'
               }`}
             >
-              {liveActivityEnabled ? <Bell className="h-5 w-5" /> : <BellOff className="h-5 w-5" />}
+              {liveActivityEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-[14.5px] font-bold text-[#0F1E3A]">
+                <h3 className="text-[14px] font-semibold text-[#0F1E3A]">
                   Jonli faollik bildirishnomalari
                 </h3>
+                <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
                 <span
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                    liveActivityEnabled
-                      ? 'bg-[#E6F7EE] text-[#15803D]'
-                      : 'bg-[#F1F5F9] text-[#475569]'
+                  className={`text-[12px] font-semibold ${
+                    liveActivityEnabled ? 'text-[#15803D]' : 'text-[#64748B]'
                   }`}
                 >
                   {liveActivityEnabled ? 'Yoqilgan' : 'O‘chirilgan'}
                 </span>
               </div>
               <p className="text-[12px] text-[#5B6B82] mt-0.5">
-                Faqat Firestore bazasidagi haqiqiy natijalarni (ismi bilan, maxfiy ma’lumotsiz) ko‘rsatadi. Agar yangi natija bo‘lmasa, popup chiqmaydi.
+                Faqat bazadagi haqiqiy natijalarni (ismi bilan, maxfiy ma’lumotsiz) ko‘rsatadi.
               </p>
             </div>
           </div>
@@ -101,7 +100,7 @@ export function AdminAnalyticsTab({
             aria-checked={liveActivityEnabled}
             disabled={togglingLive}
             onClick={() => void handleToggleLive()}
-            className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-[12.5px] font-bold cursor-pointer transition-colors disabled:opacity-60 shrink-0 ${
+            className={`inline-flex items-center justify-center px-3.5 py-2 rounded-xl text-[12.5px] font-semibold cursor-pointer transition-colors disabled:opacity-60 whitespace-nowrap shrink-0 ${
               liveActivityEnabled
                 ? 'border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]'
                 : 'bg-[#16A34A] text-white hover:bg-[#15803D]'
@@ -124,31 +123,24 @@ export function AdminAnalyticsTab({
         onRefresh={onRefresh}
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="card-soft rounded-2xl p-5">
-          <p className="text-xs font-medium text-slate-500">Faol savollar soni</p>
-          <p className="font-mono tabular-nums text-2xl sm:text-3xl font-semibold text-[#2563EB] mt-1">
-            {stats.totalQuestions}
-          </p>
-        </div>
-        <div className="card-soft rounded-2xl p-5">
-          <p className="text-xs font-medium text-slate-500">Jami urinishlar</p>
-          <p className="font-mono tabular-nums text-2xl sm:text-3xl font-semibold text-[#10203A] mt-1">
+      {/* Quiet Inline Accuracy Summary (avoids duplicating top KPI strip) */}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 px-1 text-[13px] text-[#5B6B82]">
+        <span>
+          O‘rtacha aniqlik:{' '}
+          <strong className="font-mono tabular-nums text-[#059669]">{stats.avgAccuracy}%</strong>
+        </span>
+        <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+        <span>
+          Eng ko‘p xato qilingan fan:{' '}
+          <strong className="text-[#C2410C]">{stats.hardestSubject}</strong>
+        </span>
+        <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+        <span>
+          Jami urinishlar:{' '}
+          <strong className="font-mono tabular-nums text-[#0F1E3A]">
             {stats.totalAttempts.toLocaleString('uz-UZ')}
-          </p>
-        </div>
-        <div className="card-soft rounded-2xl p-5">
-          <p className="text-xs font-medium text-slate-500">O‘rtacha aniqlik</p>
-          <p className="font-mono tabular-nums text-2xl sm:text-3xl font-semibold text-[#059669] mt-1">
-            {stats.avgAccuracy}%
-          </p>
-        </div>
-        <div className="card-soft rounded-2xl p-5">
-          <p className="text-xs font-medium text-slate-500">Eng ko‘p xato qilingan fan</p>
-          <p className="text-base font-bold text-[#EA580C] mt-2 truncate">
-            {stats.hardestSubject}
-          </p>
-        </div>
+          </strong>
+        </span>
       </div>
 
       {/* Curriculum Distribution Overview */}

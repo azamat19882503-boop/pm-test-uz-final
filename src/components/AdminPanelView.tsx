@@ -518,173 +518,327 @@ export function AdminPanelView({
     }
   };
 
+  const navGroups: Array<{
+    label: string;
+    items: Array<{
+      id: AdminTab;
+      label: string;
+      description: string;
+      icon: typeof BarChart3;
+      badge?: number;
+      alert?: boolean;
+    }>;
+  }> = [
+    {
+      label: 'Tahlil',
+      items: [
+        {
+          id: 'analytics',
+          label: 'Statistika',
+          description: 'Tashriflar, o‘rtacha aniqlik va o‘quv dasturi taqsimoti.',
+          icon: BarChart3,
+        },
+        {
+          id: 'participants',
+          label: 'Natijalar va Reyting',
+          description: 'Topshirilgan testlar, o‘quvchilar reytingi va eng qiyin savollar.',
+          icon: Trophy,
+        },
+        {
+          id: 'activity',
+          label: 'Kirishlar tarixi',
+          description: 'Saytga tashrif buyurganlar va oxirgi harakatlar jurnali.',
+          icon: Activity,
+        },
+      ],
+    },
+    {
+      label: 'Savollar',
+      items: [
+        {
+          id: 'questions',
+          label: 'Savollar bazasi',
+          description: 'Savollarni qidirish, tahrirlash, filtrlash va saralash.',
+          icon: Database,
+          badge: questions.length,
+        },
+        {
+          id: 'reports',
+          label: 'Xato xabarlari',
+          description: 'O‘quvchilar yuborgan xatolik shikoyatlari va tezkor tuzatish.',
+          icon: AlertTriangle,
+          badge: openReportsCount,
+          alert: openReportsCount > 0,
+        },
+        {
+          id: 'import',
+          label: 'Import va Zaxira',
+          description: 'Ommaviy yuklash, kitobdan import va JSON zaxira nusxa.',
+          icon: Sparkles,
+        },
+      ],
+    },
+    {
+      label: 'Guruh va Bot',
+      items: [
+        {
+          id: 'lms',
+          label: 'Uyga vazifalar',
+          description: 'Guruhlarga topshiriq yaratish va bajarilishini kuzatish.',
+          icon: ClipboardList,
+          badge: assignments.length,
+        },
+        {
+          id: 'telegram',
+          label: 'Telegram markazi',
+          description: 'Qoralamalar, kunlik savollar va olimpiada xabarlari.',
+          icon: Bot,
+          badge: overview?.drafts.length ?? 0,
+        },
+        {
+          id: 'subscriptions',
+          label: 'Obunalar va Bot',
+          description: 'To‘lov cheklari, obuna muddatlari va bot sozlamalari.',
+          icon: ShieldCheck,
+          badge: pendingReceiptsCount,
+          alert: pendingReceiptsCount > 0,
+        },
+      ],
+    },
+    {
+      label: 'Tizim',
+      items: [
+        {
+          id: 'users',
+          label: 'Foydalanuvchilar',
+          description: 'Ro‘yxatdan o‘tgan o‘quvchilar va administrator huquqlari.',
+          icon: UserCog,
+        },
+      ],
+    },
+  ];
+
+  const allNavItems = navGroups.flatMap((g) => g.items);
+  const currentNav = allNavItems.find((item) => item.id === activeTab) || allNavItems[0];
+
   const botStatus = overview?.botStatus || DEFAULT_BOT_STATUS;
 
   return (
-    <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-20 space-y-6">
-      {/* Header Row */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
-          <p className="text-[11px] font-extrabold tracking-[0.1em] uppercase text-[#0F62FE] mb-1">
-            Administrator boshqaruv markazi
-          </p>
-          <h1 className="font-display text-2xl sm:text-[32px] font-extrabold text-[#0F1E3A] tracking-tight leading-tight">
-            Platforma va Savollar Boshqaruvi
-          </h1>
-          <p className="text-[13px] text-[#5B6B82] mt-1">
-            Statistika, natijalar auditi, savollar bazasi, tezkor import, Telegram obuna boti va foydalanuvchilar huquqlari bir joyda.
-          </p>
-        </div>
+    <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-20">
+      <div className="flex flex-col lg:flex-row gap-6 items-start">
+        {/* Desktop Grouped Sidebar */}
+        <aside className="hidden lg:block w-[248px] shrink-0 sticky top-20 rounded-2xl border border-[#DCE6F5] bg-white p-3.5 space-y-4">
+          <div className="px-2.5 pt-1 pb-2 border-b border-[#EEF3FA]">
+            <h1 className="font-display text-[17px] font-bold text-[#0F1E3A] tracking-tight">
+              Ustoz paneli
+            </h1>
+            <p className="text-[12px] text-[#64748B] mt-0.5">
+              Platforma boshqaruvi
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={handleSeed}
-              disabled={seeding}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-semibold text-[#10203A] bg-white border border-[#D4E0F0] hover:bg-[#EFF4FB] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-            >
-              {seeding ? (
-                <Loader2 className="w-4 h-4 animate-spin text-[#0F62FE]" />
-              ) : (
-                <Database className="w-4 h-4 text-[#0F62FE]" />
+          <nav aria-label="Ustoz paneli bo‘limlari" className="space-y-4">
+            {navGroups.map((group) => (
+              <div key={group.label} className="space-y-1">
+                <div className="px-2.5 text-[11px] font-semibold text-[#64748B]">
+                  {group.label}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer text-left ${
+                        active
+                          ? 'bg-[#EFF6FF] text-[#0F62FE] font-semibold'
+                          : 'text-[#334155] hover:bg-[#F4F8FD] hover:text-[#0F1E3A]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            active
+                              ? 'text-[#0F62FE]'
+                              : item.alert
+                                ? 'text-[#D97706]'
+                                : 'text-[#64748B]'
+                          }`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {typeof item.badge === 'number' && (
+                        <span
+                          className={`text-[11.5px] tabular-nums shrink-0 ${
+                            active
+                              ? 'text-[#0F62FE] font-semibold'
+                              : item.alert
+                                ? 'text-[#B45309] font-bold'
+                                : 'text-[#64748B]'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+        </aside>
+
+        {/* Main Workspace Column */}
+        <div className="flex-1 min-w-0 w-full space-y-5">
+          {/* Top Context Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DCE6F5]">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[12px] text-[#64748B] lg:hidden mb-0.5">
+                <span>Ustoz paneli</span>
+                <span aria-hidden="true">/</span>
+                <span>{currentNav.label}</span>
+              </div>
+              <h2 className="font-display text-2xl font-bold text-[#0F1E3A] tracking-tight leading-tight">
+                {currentNav.label}
+              </h2>
+              <p className="text-[13px] text-[#5B6B82] mt-0.5">
+                {currentNav.description}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={handleSeed}
+                  disabled={seeding}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-[12.5px] font-semibold text-[#1E293B] bg-white border border-[#D4E0F0] hover:bg-[#F4F8FD] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  {seeding ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-[#0F62FE]" />
+                  ) : (
+                    <Database className="w-4 h-4 text-[#0F62FE]" />
+                  )}
+                  <span>
+                    {seeding && seedProgress
+                      ? `Yuklanmoqda (${seedProgress.done}/${seedProgress.total})`
+                      : 'Bazaga yuklash'}
+                  </span>
+                </button>
               )}
-              <span>
-                {seeding && seedProgress
-                  ? `Yuklanmoqda (${seedProgress.done}/${seedProgress.total})`
-                  : 'Bazaga yuklash'}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setPdfOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-semibold text-[#10203A] bg-white border border-[#D4E0F0] hover:bg-[#EFF4FB] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="w-4 h-4 text-[#0D9488]" />
-            <span>PDF / Javob varaqasi</span>
-          </button>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-[12.5px] font-semibold text-white bg-[#0F62FE] hover:bg-[#0B53D6] rounded-xl whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Yangi savol</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Top 5 KPI Summary Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
-        {[
-          { label: 'Jami savollar', value: questions.length, span: '' },
-          { label: 'Rasmli savollar', value: imageQuestionsCount, span: '' },
-          { label: 'Test urinishlari', value: totalAttemptsDisplay, span: '' },
-          { label: 'Noyob qatnashchilar', value: uniqueParticipantsCount, span: '' },
-          {
-            label: 'Telegram qoralamalari',
-            value: overview?.drafts.length ?? 0,
-            span: 'col-span-2 md:col-span-1',
-          },
-        ].map((kpi) => (
-          <div
-            key={kpi.label}
-            className={`rounded-2xl border border-[#DCE6F5] bg-white p-4 shadow-[0_1px_4px_rgba(15,30,58,0.03)] ${kpi.span}`}
-          >
-            <div className="text-[11.5px] font-medium text-[#5B6B82]">{kpi.label}</div>
-            <div className="text-[28px] font-extrabold text-[#0F1E3A] tabular-nums leading-tight mt-1">
-              {kpi.value}
+              <button
+                type="button"
+                onClick={() => setPdfOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-[12.5px] font-semibold text-[#1E293B] bg-white border border-[#D4E0F0] hover:bg-[#F4F8FD] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-[#0D9488]" />
+                <span>PDF / Varaq</span>
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-[12.5px] font-semibold text-white bg-[#0F62FE] hover:bg-[#0B53D6] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Yangi savol</span>
+              </button>
             </div>
           </div>
-        ))}
-      </div>
 
-      {/* Mode Notice */}
-      {!isAdmin && (
-        <div className="card-soft p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="text-sm text-slate-600">
-            <strong className="text-[#10203A]">Ko‘rish rejimi:</strong>{' '}
-            {isSignedIn
-              ? 'Sizning akkauntingiz o‘quvchi sifatida kiritilgan. Qo‘shgan o‘zgarishlaringiz faqat lokal holatda saqlanadi; umumiy bazani boshqarish uchun Ustoz Admin huquqi kerak.'
-              : 'Savollar bazasi va tahlilni bemalol ko‘rishingiz mumkin. Umumiy Firestore bazasiga yozish uchun Ustoz Admin Google akkaunti bilan kiring.'}
-          </div>
-          {!isSignedIn && (
-            <button
-              type="button"
-              onClick={onSignIn}
-              className="px-4 py-2.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Admin sifatida kirish
-            </button>
-          )}
-        </div>
-      )}
-
-      {statusMessage && (
-        <div className="p-4 bg-[#10203A] text-white rounded-2xl text-sm flex items-center justify-between gap-4">
-          <span>{statusMessage}</span>
-          <button
-            type="button"
-            onClick={() => setStatusMessage('')}
-            aria-label="Yopish"
-            className="text-slate-300 hover:text-white cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* 9-Tab Navigation Shell */}
-      <div className="flex flex-wrap items-center gap-1.5 p-2 bg-white border border-[#DCE6F5] rounded-2xl shadow-[0_1px_6px_rgba(15,30,58,0.03)]">
-        {(
-          [
-            { id: 'analytics', label: 'Statistika', icon: BarChart3 },
-            { id: 'activity', label: 'Kirishlar va Tarix', icon: Activity },
-            { id: 'participants', label: 'Ishtirokchilar va Xatolar', icon: Trophy },
-            { id: 'questions', label: 'Savollar bazasi', badge: questions.length, icon: Database },
-            { id: 'reports', label: 'Xato savollar', badge: openReportsCount, icon: AlertTriangle },
-            { id: 'import', label: 'Import va Zaxira', icon: Sparkles },
-            { id: 'telegram', label: 'Telegram markazi', icon: Bot },
-            { id: 'subscriptions', label: 'Obuna va Bot', badge: pendingReceiptsCount, icon: ShieldCheck },
-            { id: 'users', label: 'Foydalanuvchilar', icon: UserCog },
-            {
-              id: 'lms',
-              label: `Ustoz boshqaruv paneli (${assignments.length})`,
-              icon: ClipboardList,
-            },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                active
-                  ? 'bg-[#0F62FE] text-white shadow-xs'
-                  : 'text-[#3B4C66] hover:text-[#0F1E3A] hover:bg-[#F3F7FC]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-              {'badge' in tab && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums ${
-                    active ? 'bg-white/25 text-white' : 'bg-[#EEF3FA] text-[#3B4C66]'
+          {/* Mobile / Tablet Single-Row Scrollable Navigation */}
+          <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+            {allNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-[12.5px] font-semibold rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#0F62FE] border-[#0F62FE] text-white'
+                      : 'bg-white border-[#DCE6F5] text-[#334155] hover:bg-[#F4F8FD]'
                   }`}
                 >
-                  {tab.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                  {typeof item.badge === 'number' && (
+                    <span
+                      className={`text-[11px] tabular-nums ${
+                        active ? 'text-white/85' : item.alert ? 'text-[#B45309] font-bold' : 'text-[#64748B]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
-      {/* Tab Content */}
+          {/* Mode Notice */}
+          {!isAdmin && (
+            <div className="rounded-2xl border border-[#DCE6F5] bg-white px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="text-[13px] text-[#475569]">
+                <strong className="text-[#0F1E3A]">Ko‘rish rejimi:</strong>{' '}
+                {isSignedIn
+                  ? 'Sizning akkauntingiz o‘quvchi sifatida kiritilgan. Qo‘shgan o‘zgarishlaringiz faqat lokal holatda saqlanadi; umumiy bazani boshqarish uchun Ustoz Admin huquqi kerak.'
+                  : 'Savollar bazasi va tahlilni bemalol ko‘rishingiz mumkin. Umumiy Firestore bazasiga yozish uchun Ustoz Admin Google akkaunti bilan kiring.'}
+              </div>
+              {!isSignedIn && (
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="px-4 py-2 text-[12.5px] font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Admin sifatida kirish
+                </button>
+              )}
+            </div>
+          )}
+
+          {statusMessage && (
+            <div className="px-4 py-3 bg-[#0F1E3A] text-white rounded-xl text-[13px] flex items-center justify-between gap-4">
+              <span>{statusMessage}</span>
+              <button
+                type="button"
+                onClick={() => setStatusMessage('')}
+                aria-label="Yopish"
+                className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Overview KPI Summary Strip — shown only on Statistics tab */}
+          {activeTab === 'analytics' && (
+            <div className="grid grid-cols-2 md:grid-cols-5 rounded-2xl border border-[#DCE6F5] bg-white divide-y md:divide-y-0 md:divide-x divide-[#EEF3FA] overflow-hidden">
+              {[
+                { label: 'Jami savollar', value: questions.length, sub: `${imageQuestionsCount} ta rasmli` },
+                { label: 'Test urinishlari', value: totalAttemptsDisplay, sub: `${stats.avgAccuracy}% aniqlik` },
+                { label: 'Noyob qatnashchilar', value: uniqueParticipantsCount, sub: 'Faol o‘quvchilar' },
+                { label: 'Ochiq shikoyatlar', value: openReportsCount, sub: openReportsCount > 0 ? 'Tekshirish kerak' : 'Toza' },
+                { label: 'Telegram qoralamalari', value: overview?.drafts.length ?? 0, sub: pendingReceiptsCount > 0 ? `${pendingReceiptsCount} ta chek kutmoqda` : 'Kutishdagi chek yo‘q' },
+              ].map((kpi, idx) => (
+                <div
+                  key={kpi.label}
+                  className={`p-4 ${idx === 4 ? 'col-span-2 md:col-span-1' : ''}`}
+                >
+                  <div className="text-[11.5px] font-medium text-[#64748B]">{kpi.label}</div>
+                  <div className="text-[24px] font-bold text-[#0F1E3A] tabular-nums leading-tight mt-1">
+                    {kpi.value.toLocaleString('uz-UZ')}
+                  </div>
+                  <div className="text-[11.5px] text-[#64748B] mt-0.5 tabular-nums">{kpi.sub}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Tab Content */}
       {activeTab === 'analytics' && (
         <AdminAnalyticsTab
           questions={questions}
@@ -765,6 +919,7 @@ export function AdminPanelView({
           onUpdateReportStatus={onUpdateReportStatus}
           onDeleteReport={onDeleteReport}
           onEditQuestion={openEditModal}
+          onOpenReports={() => setActiveTab('reports')}
         />
       )}
 
@@ -844,6 +999,8 @@ export function AdminPanelView({
           onStatusMessage={setStatusMessage}
         />
       )}
+        </div>
+      </div>
 
       {/* Modals */}
       <PdfTestGenerator questions={questions} open={pdfOpen} onClose={() => setPdfOpen(false)} />
