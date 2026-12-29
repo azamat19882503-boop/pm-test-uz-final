@@ -3,10 +3,10 @@ import { pickSeedFallbackClones, validateAiCloneQuestions } from '../../lib/dyna
 import type { CloneQuestion, Question } from '../../types.ts';
 import { fetchWithTimeout, isFetchTimeoutError, readJsonSafe } from '../../lib/http.ts';
 
-const HINT_FETCH_TIMEOUT_MS = 15_000;
+const HINT_FETCH_TIMEOUT_MS = 18_000;
 const EXPLAIN_FETCH_TIMEOUT_MS = 28_000;
 const CLONE_BATCH_FETCH_TIMEOUT_MS = 38_000;
-const HINT_ERROR_MESSAGE = "Ustoz yordamini yuklab bo'lmadi. Iltimos, qayta urinib ko'ring";
+const HINT_ERROR_MESSAGE = "Ustoz yordamini yuklab bo‘lmadi. Iltimos, qayta urinib ko‘ring.";
 
 interface UseSessionAiParams {
   currentQuestion: Question | null;
@@ -141,7 +141,7 @@ export function useSessionAi({
 
       if (!res.ok || !data?.hint) {
         console.error('Hint API failed:', res.status, data?.error || rawText.slice(0, 200));
-        setHintError(HINT_ERROR_MESSAGE);
+        setHintError(data?.error || HINT_ERROR_MESSAGE);
         return;
       }
 

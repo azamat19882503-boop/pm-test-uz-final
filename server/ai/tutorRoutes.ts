@@ -81,12 +81,12 @@ export function registerTutorRoutes(app: Express): void {
 
   // 1b. Socratic AI Tutor hint (guiding question without revealing the answer)
   app.post('/api/ai/hint', async (req: Request, res: Response) => {
-    const fallbackError = "Ustoz yordamini yuklab bo'lmadi. Iltimos, qayta urinib ko'ring";
+    const fallbackError = "Ustoz yordamini yuklab bo‘lmadi. Iltimos, qayta urinib ko‘ring.";
     try {
       if (!hasConfiguredGeminiKey()) {
         console.warn('/api/ai/hint: GEMINI_API_KEY is not configured.');
-        return res.status(500).json({
-          error: fallbackError,
+        return res.status(503).json({
+          error: "Ustoz yordamchisi vaqtincha faol emas (API kaliti sozlanmagan). Iltimos, keyinroq qayta urinib ko‘ring.",
           code: 'MISSING_API_KEY',
         });
       }
@@ -136,24 +136,23 @@ export function registerTutorRoutes(app: Express): void {
             input,
             system_instruction:
               "Sen Sokratik usulda dars beruvchi Prezident maktabi repetitorisan. O'quvchiga HECH QACHON tayyor javobni, yakuniy sonni yoki A/B/C/D variant harfini aytma. Faqat fikrlashga undovchi qisqa ishora va yo'naltiruvchi savol ber. O'zingni AI yoki bot deb atama. Faqat o'zbek lotin alifbosida yoz.",
-            generation_config: { thinking_level: 'low' },
+            generation_config: { thinking_level: 'minimal' },
             store: false,
           }),
-        13_000,
-        fallbackError,
+        15_000,
+        AI_TIMEOUT_MSG_UZ,
       );
 
       const hint = interaction.output_text?.trim();
       if (!hint) {
-        return res.status(500).json({ error: fallbackError, code: 'EMPTY_RESPONSE' });
+        return res.status(502).json({ error: fallbackError, code: 'EMPTY_RESPONSE' });
       }
 
       return res.json({ hint });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
       console.error('/api/ai/hint error:', err);
-      const status = mapped.status === 504 ? 504 : 500;
-      return res.status(status).json({ error: fallbackError, code: `HTTP_${mapped.status}` });
+      return res.status(mapped.status).json({ error: mapped.message, code: `HTTP_${mapped.status}` });
     }
   });
 

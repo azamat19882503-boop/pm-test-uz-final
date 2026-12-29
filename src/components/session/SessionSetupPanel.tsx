@@ -1,8 +1,6 @@
-import { ArrowRight, Crown, Monitor } from 'lucide-react';
+import { ArrowRight, Monitor } from 'lucide-react';
 import {
   DEVICE_TRIAL_LIMIT,
-  DEVICE_TRIAL_REPLAY_MESSAGE,
-  isFreeStarterNode,
   type PremiumFeatureInfo,
 } from '../../lib/accessControl.ts';
 import type { SkillNodeDef } from '../../lib/skillTree.ts';
@@ -33,15 +31,12 @@ interface SessionSetupPanelProps {
 export function SessionSetupPanel({
   mode,
   activeNodeDef,
-  selectedNodeId,
   selectedSubject,
   sessionCount,
   dueErrorsCount,
   allActiveErrorsCount,
-  isFreeDailyUser,
   isUnsubscribed,
   hasDeviceTrial,
-  dailyLimitReached,
   startingSession,
   questionsLoading,
   onClearNode,
@@ -49,7 +44,6 @@ export function SessionSetupPanel({
   onSelectCount,
   onStart,
   onStartProjector,
-  onOpenSubscription,
 }: SessionSetupPanelProps) {
   return (
     <div className="card-soft rounded-3xl overflow-hidden max-w-3xl mx-auto">
@@ -150,29 +144,6 @@ export function SessionSetupPanel({
                 );
               })}
             </div>
-            {isUnsubscribed && !hasDeviceTrial && (
-              <p className="text-xs text-[#425470]">
-                Bitta qurilmada <strong className="text-[#0F2140]">1 ta 5 savollik</strong> bepul sinov testi ochiladi.
-              </p>
-            )}
-          </div>
-        )}
-
-        {isUnsubscribed && (hasDeviceTrial || (dailyLimitReached && isFreeDailyUser && !isFreeStarterNode(selectedNodeId))) && mode !== 'error_bank' && (
-          <div className="rounded-2xl border border-[#FCD34D] bg-[#FFFBEB] p-5 space-y-3">
-            <p className="text-sm font-semibold text-[#92400E] leading-relaxed">
-              {DEVICE_TRIAL_REPLAY_MESSAGE}
-            </p>
-            {onOpenSubscription && (
-              <button
-                type="button"
-                onClick={() => onOpenSubscription()}
-                className="btn-gold-soft h-11 px-5 rounded-xl text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Crown className="w-4 h-4 shrink-0" />
-                <span>Obunani faollashtirish</span>
-              </button>
-            )}
           </div>
         )}
 

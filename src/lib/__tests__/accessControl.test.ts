@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Question, UserProfile } from '../../types.ts';
-import { SKILL_NODES } from '../skillTree.ts';
+import type { Question, Subject, UserProfile } from '../../types.ts';
+import { SKILL_NODES, selectBalancedMixedQuestions } from '../skillTree.ts';
 import { getTodayDateKey } from '../gamification.ts';
 import {
   DAILY_FREE_LIMIT,
@@ -11,6 +11,7 @@ import {
   PREMIUM_FEATURES,
   getDailyFreeUsage,
   getDeviceTrialQuestions,
+  getDeviceTrialStorageKey,
   getExamCountdown,
   hasDeviceTrialQuestions,
   hasReachedDailyFreeLimit,
@@ -20,10 +21,10 @@ import {
   saveDeviceTrialQuestions,
 } from '../accessControl.ts';
 
-function makeQuestion(id: string, prompt = `Savol ${id}`): Question {
+function makeQuestion(id: string, prompt = `Savol ${id}`, subject: Subject = 'matematika'): Question {
   return {
     id,
-    subject: 'matematika',
+    subject,
     difficulty: 'oson',
     week: 1,
     grade: '4-sinf',
@@ -377,6 +378,58 @@ describe('accessControl', () => {
         getDeviceTrialQuestions(shuffledPool).map((q) => q.id),
         ['k3', 'k1', 'k5', 'k2', 'k4'],
       );
+    });
+
+    it('isolates locked 5-question trials per subject and rejects cross-subject leakage', () => {
+      const mathBatch = ['m1', 'm2', 'm3', 'm4', 'm5'].map((id) => makeQuestion(id, id, 'matematika'));
+      const logicBatch = ['l1', 'l2', 'l3', 'l4', 'l5'].map((id) => makeQuestion(id, id, 'mantiq'));
+      const engBatch = ['e1', 'e2', 'e3', 'e4', 'e5'].map((id) => makeQuestion(id, id, 'ingliz_tili'));
+
+      saveDeviceTrialQuestions(mathBatch, 'matematika');
+      saveDeviceTrialQuestions([...mathBatch.slice(0, 2), ...logicBatch], 'mantiq');
+      saveDeviceTrialQuestions(engBatch, 'ingliz_tili');
+
+      assert.equal(getDeviceTrialStorageKey('aralash'), DEVICE_TRIAL_STORAGE_KEY);
+      assert.equal(getDeviceTrialStorageKey('matematika'), `${DEVICE_TRIAL_STORAGE_KEY}_matematika`);
+      assert.equal(hasDeviceTrialQuestions('aralash'), false);
+
+      assert.deepEqual(
+        getDeviceTrialQuestions([], 'matematika').map((q) => q.subject),
+        ['matematika', 'matematika', 'matematika', 'matematika', 'matematika'],
+      );
+      assert.deepEqual(
+        getDeviceTrialQuestions([], 'mantiq').map((q) => q.id),
+        ['l1', 'l2', 'l3', 'l4', 'l5'],
+      );
+      assert.deepEqual(
+        getDeviceTrialQuestions([], 'ingliz_tili').map((q) => q.id),
+        ['e1', 'e2', 'e3', 'e4', 'e5'],
+      );
+
+      // forceReplace updates the locked mixed slot
+      const mixed = [mathBatch[0], logicBatch[0], engBatch[0], mathBatch[1], logicBatch[1]];
+      saveDeviceTrialQuestions(mixed, 'aralash');
+      const replacement = [mathBatch[2], logicBatch[2], engBatch[2], mathBatch[3], logicBatch[3]];
+      saveDeviceTrialQuestions(replacement, 'aralash', { forceReplace: true });
+      assert.deepEqual(
+        getDeviceTrialQuestions([], 'aralash').map((q) => q.id),
+        ['m3', 'l3', 'e3', 'm4', 'l4'],
+      );
+    });
+
+    it('selectBalancedMixedQuestions returns 5 questions spanning all 3 subjects', () => {
+      const pool = [
+        ...['m1', 'm2', 'm3', 'm4', 'm5'].map((id) => makeQuestion(id, id, 'matematika')),
+        ...['l1', 'l2', 'l3', 'l4', 'l5'].map((id) => makeQuestion(id, id, 'mantiq')),
+        ...['e1', 'e2', 'e3', 'e4', 'e5'].map((id) => makeQuestion(id, id, 'ingliz_tili')),
+      ];
+      const picked = selectBalancedMixedQuestions(pool, 0, 5);
+      assert.equal(picked.length, 5);
+      const subjects = new Set(picked.map((q) => q.subject));
+      assert.equal(subjects.has('matematika'), true);
+      assert.equal(subjects.has('mantiq'), true);
+      assert.equal(subjects.has('ingliz_tili'), true);
+      assert.equal(new Set(picked.map((q) => q.id)).size, 5);
     });
   });
 });

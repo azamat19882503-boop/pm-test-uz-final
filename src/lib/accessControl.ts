@@ -1,4 +1,4 @@
-import type { Question, UserProfile } from '../types.ts';
+import type { Question, Subject, UserProfile } from '../types.ts';
 import { getTodayDateKey } from './gamification.ts';
 import { SKILL_NODES } from './skillTree.ts';
 
@@ -170,10 +170,17 @@ export function hasReachedDailyFreeLimit(uid: string): boolean {
   return getDailyFreeUsage(uid).completedCount >= DAILY_FREE_LIMIT;
 }
 
+export type TrialScope = Subject | 'aralash';
+
 export const DEVICE_TRIAL_LIMIT = 5;
 export const DEVICE_TRIAL_STORAGE_KEY = 'pm_device_trial_v1';
 export const DEVICE_TRIAL_REPLAY_MESSAGE =
-  "Bitta qurilmada bitta 5 talik sinov testi bepul taqdim etiladi. «Yana mashq qilish» tugmasi orqali o‘sha 5 ta savolni qayta ishlashingiz mumkin; yangi va cheksiz testlar uchun obunani faollashtiring.";
+  "Obunasiz rejimda har bir yo‘nalish bo‘yicha ko‘pi bilan 5 ta bepul sinov savoli taqdim etiladi. «Sinov testini qayta ishlash» tugmasi orqali o‘sha 5 ta savolni qayta ishlashingiz mumkin; yangi va cheksiz testlar uchun obunani faollashtiring.";
+
+export function getDeviceTrialStorageKey(scope: TrialScope = 'aralash'): string {
+  if (scope === 'aralash') return DEVICE_TRIAL_STORAGE_KEY;
+  return `${DEVICE_TRIAL_STORAGE_KEY}_${scope}`;
+}
 
 interface StoredDeviceTrial {
   version: 1;
@@ -182,9 +189,9 @@ interface StoredDeviceTrial {
   questions?: Question[];
 }
 
-function readRawDeviceTrial(): StoredDeviceTrial | null {
+function readRawDeviceTrial(scope: TrialScope = 'aralash'): StoredDeviceTrial | null {
   try {
-    const raw = window.localStorage.getItem(DEVICE_TRIAL_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getDeviceTrialStorageKey(scope));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredDeviceTrial> | null;
     if (!parsed || typeof parsed !== 'object') return null;
@@ -195,7 +202,15 @@ function readRawDeviceTrial(): StoredDeviceTrial | null {
       ? parsed.questions
           .filter(
             (q): q is Question =>
-              Boolean(q && typeof q === 'object' && typeof q.id === 'string' && typeof q.prompt === 'string' && Array.isArray(q.options) && q.options.length === 4),
+              Boolean(
+                q &&
+                  typeof q === 'object' &&
+                  typeof q.id === 'string' &&
+                  typeof q.prompt === 'string' &&
+                  Array.isArray(q.options) &&
+                  q.options.length === 4 &&
+                  (scope === 'aralash' || q.subject === scope),
+              ),
           )
           .slice(0, DEVICE_TRIAL_LIMIT)
       : undefined;
@@ -213,20 +228,31 @@ function readRawDeviceTrial(): StoredDeviceTrial | null {
   }
 }
 
-export function hasDeviceTrialQuestions(): boolean {
-  return readRawDeviceTrial() !== null;
+export function hasDeviceTrialQuestions(scope: TrialScope = 'aralash'): boolean {
+  return readRawDeviceTrial(scope) !== null;
 }
 
-export function getDeviceTrialQuestions(fallbackPool: Question[] = []): Question[] {
-  const stored = readRawDeviceTrial();
+export function getDeviceTrialQuestions(
+  fallbackPool: Question[] = [],
+  scope: TrialScope = 'aralash',
+): Question[] {
+  const stored = readRawDeviceTrial(scope);
   if (!stored) return [];
   if (stored.questions && stored.questions.length > 0) {
-    return stored.questions.slice(0, DEVICE_TRIAL_LIMIT);
+    const matching =
+      scope === 'aralash'
+        ? stored.questions
+        : stored.questions.filter((q) => q.subject === scope);
+    if (matching.length > 0) {
+      return matching.slice(0, DEVICE_TRIAL_LIMIT);
+    }
   }
   if (fallbackPool.length === 0) return [];
   const byId = new Map<string, Question>();
   for (const q of fallbackPool) {
-    byId.set(q.id, q);
+    if (scope === 'aralash' || q.subject === scope) {
+      byId.set(q.id, q);
+    }
   }
   const resolved: Question[] = [];
   for (const id of stored.questionIds) {
@@ -237,21 +263,34 @@ export function getDeviceTrialQuestions(fallbackPool: Question[] = []): Question
 }
 
 /**
- * Locks the device's first 5-question trial test once. Subsequent calls preserve
- * the original set so non-subscribed users always replay the same 5 questions.
+ * Locks a device's 5-question trial test per subject scope once. Subsequent calls
+ * preserve the original set so non-subscribed users always replay the same 5 questions.
  */
-export function saveDeviceTrialQuestions(questions: Question[]): Question[] {
-  const existing = readRawDeviceTrial();
+export function saveDeviceTrialQuestions(
+  questions: Question[],
+  scope: TrialScope = 'aralash',
+  opts?: { forceReplace?: boolean },
+): Question[] {
+  const existing = opts?.forceReplace ? null : readRawDeviceTrial(scope);
   if (existing && existing.questions && existing.questions.length > 0) {
-    return existing.questions.slice(0, DEVICE_TRIAL_LIMIT);
+    const matching =
+      scope === 'aralash'
+        ? existing.questions
+        : existing.questions.filter((q) => q.subject === scope);
+    if (matching.length > 0) {
+      return matching.slice(0, DEVICE_TRIAL_LIMIT);
+    }
   }
-  const subset = questions.slice(0, DEVICE_TRIAL_LIMIT);
+  const filtered =
+    scope === 'aralash' ? questions : questions.filter((q) => q.subject === scope);
+  const subset = filtered.slice(0, DEVICE_TRIAL_LIMIT);
   if (subset.length === 0) {
     return [];
   }
   if (existing) {
     return subset;
   }
+  const storageKey = getDeviceTrialStorageKey(scope);
   const questionIds = subset.map((q) => q.id);
   const fullPayload: StoredDeviceTrial = {
     version: 1,
@@ -260,7 +299,7 @@ export function saveDeviceTrialQuestions(questions: Question[]): Question[] {
     questions: subset,
   };
   try {
-    window.localStorage.setItem(DEVICE_TRIAL_STORAGE_KEY, JSON.stringify(fullPayload));
+    window.localStorage.setItem(storageKey, JSON.stringify(fullPayload));
   } catch {
     // Fallback to ID-only storage if localStorage quota is tight (e.g. embedded images)
     try {
@@ -269,7 +308,7 @@ export function saveDeviceTrialQuestions(questions: Question[]): Question[] {
         savedAt: Date.now(),
         questionIds,
       };
-      window.localStorage.setItem(DEVICE_TRIAL_STORAGE_KEY, JSON.stringify(compactPayload));
+      window.localStorage.setItem(storageKey, JSON.stringify(compactPayload));
     } catch {
       // ignore storage errors
     }

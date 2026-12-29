@@ -15,6 +15,7 @@ import {
   getTargetIrtLevelFromTheta,
   IRT_META,
   selectAdaptiveQuestionOrder,
+  selectBalancedMixedQuestions,
   SKILL_NODES,
 } from '../lib/skillTree.ts';
 import { generateDynamicBatch, generateDynamicQuestion } from '../lib/dynamicGenerator.ts';
@@ -32,6 +33,7 @@ import {
   recordDailyFreeUsage,
   saveDeviceTrialQuestions,
   type PremiumFeatureInfo,
+  type TrialScope,
 } from '../lib/accessControl.ts';
 import { ScratchpadCanvas } from './ScratchpadCanvas.tsx';
 import { ContentProtectionGuard } from './ContentProtectionGuard.tsx';
@@ -123,9 +125,7 @@ export function DailySessionView({
   const [dailyCompletedCount, setDailyCompletedCount] = useState<number>(
     () => (userProfile ? getDailyFreeUsage(userProfile.uid).completedCount : 0),
   );
-  const [hasDeviceTrial, setHasDeviceTrial] = useState<boolean>(
-    () => !isSubscriptionActive && hasDeviceTrialQuestions(),
-  );
+  const [trialVersion, setTrialVersion] = useState(0);
   const dailyLimitReached = isFreeDailyUser && dailyCompletedCount >= DAILY_FREE_LIMIT;
 
   useEffect(() => {
@@ -133,7 +133,6 @@ export function DailySessionView({
   }, [userProfile?.uid]);
 
   useEffect(() => {
-    setHasDeviceTrial(!isSubscriptionActive && hasDeviceTrialQuestions());
     if (!isSubscriptionActive) {
       setSessionCount(DEVICE_TRIAL_LIMIT);
     }
@@ -149,6 +148,14 @@ export function DailySessionView({
     isUnsubscribed ? DEVICE_TRIAL_LIMIT : 10,
   );
   const [sessionUsedDailyQuota, setSessionUsedDailyQuota] = useState(false);
+
+  const activeTrialScope: TrialScope =
+    mode === 'adaptive' && !selectedNodeId ? selectedSubject : 'aralash';
+  const hasDeviceTrial = useMemo(
+    () => isUnsubscribed && hasDeviceTrialQuestions(activeTrialScope),
+    [isUnsubscribed, activeTrialScope, trialVersion],
+  );
+  const activeSessionScopeRef = useRef<TrialScope>(activeTrialScope);
 
   const [phase, setPhase] = useState<'setup' | 'active' | 'summary'>('setup');
   const [startingSession, setStartingSession] = useState(false);
@@ -241,24 +248,60 @@ export function DailySessionView({
         : isQuotaSession
           ? Math.min(rawCount, DAILY_FREE_LIMIT)
           : rawCount;
+      const trialScope: TrialScope = m === 'adaptive' && !nodeId ? subj : 'aralash';
       let picked: Question[] = [];
 
-      if (isTrialSession && hasDeviceTrialQuestions()) {
-        let trialPicked = getDeviceTrialQuestions(publishedQuestions);
+      if (isTrialSession && hasDeviceTrialQuestions(trialScope)) {
+        let poolForTrial = publishedQuestions;
+        let trialPicked = getDeviceTrialQuestions(poolForTrial, trialScope);
         if (trialPicked.length === 0 && onEnsureSubjectQuestions) {
           setStartingSession(true);
           try {
-            const loaded = await onEnsureSubjectQuestions('aralash');
+            const loaded = await onEnsureSubjectQuestions(trialScope);
             if (loaded.length > 0) {
-              trialPicked = getDeviceTrialQuestions(loaded.filter((q) => q.status === 'published'));
+              poolForTrial = loaded.filter((q) => q.status === 'published');
+              trialPicked = getDeviceTrialQuestions(poolForTrial, trialScope);
             }
           } finally {
             setStartingSession(false);
           }
         }
+        // Upgrade a legacy single-subject 'aralash' trial once so mixed mode spans all 3 subjects
+        if (
+          trialScope === 'aralash' &&
+          m === 'adaptive' &&
+          !nodeId &&
+          trialPicked.length > 0 &&
+          new Set(trialPicked.map((q) => q.subject)).size < 3
+        ) {
+          if (new Set(poolForTrial.map((q) => q.subject)).size < 3 && onEnsureSubjectQuestions) {
+            setStartingSession(true);
+            try {
+              const loaded = await onEnsureSubjectQuestions('aralash');
+              if (loaded.length > 0) {
+                poolForTrial = loaded.filter((q) => q.status === 'published');
+              }
+            } finally {
+              setStartingSession(false);
+            }
+          }
+          const availableSubjects = new Set(poolForTrial.map((q) => q.subject));
+          const trialSubjects = new Set(trialPicked.map((q) => q.subject));
+          if (availableSubjects.size > trialSubjects.size) {
+            const balanced = selectBalancedMixedQuestions(
+              poolForTrial,
+              theta,
+              count,
+              userProfile?.wrongQuestionIds || localWrongIds,
+            );
+            if (balanced.length > 0) {
+              trialPicked = saveDeviceTrialQuestions(balanced, 'aralash', { forceReplace: true });
+              setTrialVersion((v) => v + 1);
+            }
+          }
+        }
         if (trialPicked.length > 0) {
           picked = trialPicked;
-          setHasDeviceTrial(true);
         }
       }
 
@@ -274,7 +317,8 @@ export function DailySessionView({
           let pool = publishedQuestions;
           if (onEnsureSubjectQuestions) {
             const scope: Subject | 'aralash' = nodeId ? 'aralash' : subj;
-            if (scope === 'aralash' || !pool.some((q) => q.subject === scope)) {
+            const hasAllThree = new Set(pool.map((q) => q.subject)).size >= 3;
+            if ((scope === 'aralash' && !hasAllThree) || (scope !== 'aralash' && !pool.some((q) => q.subject === scope))) {
               setStartingSession(true);
               try {
                 const loaded = await onEnsureSubjectQuestions(scope);
@@ -287,21 +331,25 @@ export function DailySessionView({
           if (nodeId) {
             const byNode = pool.filter((q) => classifyQuestionSkill(q).nodeId === nodeId);
             if (byNode.length > 0) pool = byNode;
-          } else if (subj !== 'aralash') {
+            picked = selectAdaptiveQuestionOrder(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
+          } else if (subj === 'aralash') {
+            picked = selectBalancedMixedQuestions(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
+          } else {
             pool = pool.filter((q) => q.subject === subj);
+            picked = selectAdaptiveQuestionOrder(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
           }
-          picked = selectAdaptiveQuestionOrder(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
           if (picked.length < Math.min(count, 5) && nodeId) {
             picked = [...picked, ...generateDynamicBatch(Math.min(count, 5) - picked.length, nodeId)];
           }
         }
         if (picked.length > 0 && isTrialSession) {
-          picked = saveDeviceTrialQuestions(picked);
-          setHasDeviceTrial(true);
+          picked = saveDeviceTrialQuestions(picked, trialScope);
+          setTrialVersion((v) => v + 1);
         }
       }
 
       if (picked.length === 0) return;
+      activeSessionScopeRef.current = trialScope;
       setMode(m);
       setSessionUsedDailyQuota(isQuotaSession);
       onModeChange?.(m);
@@ -412,8 +460,8 @@ export function DailySessionView({
       setDailyCompletedCount(recordDailyFreeUsage(userProfile.uid, attemptsLog.length).completedCount);
     }
     if (isUnsubscribed && mode !== 'error_bank' && sessionQuestions.length > 0) {
-      saveDeviceTrialQuestions(sessionQuestions);
-      setHasDeviceTrial(true);
+      saveDeviceTrialQuestions(sessionQuestions, activeSessionScopeRef.current);
+      setTrialVersion((v) => v + 1);
     }
     setPhase('summary');
   }, [

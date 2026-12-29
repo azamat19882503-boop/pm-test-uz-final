@@ -726,3 +726,51 @@ export function selectAdaptiveQuestionOrder(
 
   return picked;
 }
+
+const MIXED_SUBJECT_ORDER: Subject[] = ['matematika', 'mantiq', 'ingliz_tili'];
+
+/**
+ * Selects questions balanced across Matematika, Mantiq, and Ingliz tili using round-robin
+ * adaptive ordering so a mixed session (e.g. 5 questions) includes all available subjects.
+ */
+export function selectBalancedMixedQuestions(
+  pool: Question[],
+  theta: number,
+  targetCount: number,
+  prioritizeIds: string[] = [],
+): Question[] {
+  if (targetCount <= 0 || pool.length === 0) return [];
+  const queues = MIXED_SUBJECT_ORDER.map((subject) =>
+    selectAdaptiveQuestionOrder(
+      pool.filter((q) => q.subject === subject),
+      theta,
+      targetCount,
+      prioritizeIds,
+    ),
+  );
+
+  const picked: Question[] = [];
+  const used = new Set<string>();
+  const cursors = queues.map(() => 0);
+
+  let progressed = true;
+  while (picked.length < targetCount && progressed) {
+    progressed = false;
+    for (let i = 0; i < queues.length && picked.length < targetCount; i++) {
+      const qList = queues[i];
+      while (cursors[i] < qList.length && used.has(qList[cursors[i]].id)) {
+        cursors[i] += 1;
+      }
+      if (cursors[i] < qList.length) {
+        const next = qList[cursors[i]];
+        cursors[i] += 1;
+        used.add(next.id);
+        picked.push(next);
+        progressed = true;
+      }
+    }
+  }
+
+  return picked;
+}
+
