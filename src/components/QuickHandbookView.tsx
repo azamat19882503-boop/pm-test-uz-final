@@ -597,19 +597,21 @@ export function QuickHandbookView({
     return HANDBOOK_ENTRIES.filter((e) => e.tab === activeTab);
   }, [activeTab, normalizedQuery]);
 
-  // Flashcards deck (free intro entries remain accessible when not subscribed)
+  // Flashcards deck (keep all cards so locked ones display Obuna bilan ochish when unsubscribed)
   const deckEntries = useMemo(() => {
     const byId = new Map(HANDBOOK_ENTRIES.map((e) => [e.id, e]));
     return cardOrder
       .map((id) => byId.get(id))
       .filter((e): e is HandbookEntry => Boolean(e))
-      .filter((e) => (isSubscriptionActive ? true : e.order <= FREE_HANDBOOK_INTRO_COUNT))
       .filter((e) => (cardFilter === 'all' ? true : e.tab === cardFilter))
       .filter(matchesSearch);
-  }, [cardOrder, cardFilter, normalizedQuery, isSubscriptionActive]);
+  }, [cardOrder, cardFilter, normalizedQuery]);
 
   const safeCardIndex = deckEntries.length > 0 ? Math.min(cardIndex, deckEntries.length - 1) : 0;
   const activeCard = deckEntries[safeCardIndex] || null;
+  const isActiveCardLocked = Boolean(
+    activeCard && !isSubscriptionActive && activeCard.order > FREE_HANDBOOK_INTRO_COUNT,
+  );
   const masteredSet = useMemo(() => new Set(masteredIds), [masteredIds]);
 
   const toggleExample = (id: string) => {
@@ -688,7 +690,7 @@ export function QuickHandbookView({
                 <span>PREZIDENT MAKTABI • TEZKOR ELEKTRON QO‘LLANMA</span>
               </h2>
               <p className="text-xs sm:text-sm text-[#CBD5E1] mt-2">
-                O‘quvchi uchun 36 haftalik oltin formulalar, mantiq sirlari va B1 grammatika bazasi
+                O‘quvchi uchun 26 haftalik oltin formulalar, mantiq sirlari va B1 grammatika bazasi
               </p>
 
               {/* Search Input */}
@@ -785,7 +787,7 @@ export function QuickHandbookView({
                 {!isSubscriptionActive && (
                   <div className="rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#92400E]">
                     <span className="font-semibold">
-                      Bepul kirish: har bir bo‘limdan dastlabki {FREE_HANDBOOK_INTRO_COUNT} ta kartochka ochiq.
+                      Bepul kirish: har bir bo‘limdan faqat birinchi kartochka ochiq, qolganlari obuna bilan ochiladi.
                     </span>
                     {onOpenSubscription && (
                       <button
@@ -837,54 +839,99 @@ export function QuickHandbookView({
 
                 {activeCard ? (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => setCardFlipped((prev) => !prev)}
-                      className="w-full min-h-[260px] rounded-2xl border-2 border-[#DCE5F2] bg-white shadow-[0_14px_32px_-20px_rgba(15,33,64,0.25)] p-6 sm:p-8 flex flex-col justify-between text-center hover:border-[#2563EB] transition-all cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] border border-[#DBEAFE] text-[#1D4ED8] text-[11px] font-bold">
-                          {TAB_LABELS[activeCard.tab]} · {activeCard.category}
-                        </span>
-                        <span className="text-xs font-bold text-[#64748B] tabular-nums">
-                          {safeCardIndex + 1} / {deckEntries.length}
-                        </span>
-                      </div>
+                    {isActiveCardLocked ? (
+                      <div className="w-full min-h-[260px] rounded-2xl border-2 border-slate-200 bg-slate-50/90 p-6 sm:p-8 flex flex-col justify-between text-center">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="px-2.5 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 text-[11px] font-bold">
+                            {TAB_LABELS[activeCard.tab]} · {activeCard.category}
+                          </span>
+                          <span className="text-xs font-bold text-[#64748B] tabular-nums">
+                            {safeCardIndex + 1} / {deckEntries.length}
+                          </span>
+                        </div>
 
-                      <div className="my-6 space-y-3">
-                        {!cardFlipped ? (
-                          <>
-                            <div className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
-                              Savol / Mavzu (bosib aylantiring)
-                            </div>
-                            <h3 className="text-xl sm:text-2xl font-extrabold text-[#0F2140] leading-snug">
-                              {activeCard.title}
-                            </h3>
-                            <p className="text-sm text-[#475569] max-w-md mx-auto leading-relaxed">
-                              {activeCard.description}
-                            </p>
-                          </>
-                        ) : (
-                          <>
-                            <div className="text-[11px] font-bold uppercase tracking-wider text-[#15803D]">
-                              Oltin formula / qoida
-                            </div>
-                            <div className="rounded-xl bg-[#F1F5F9] border-l-4 border-l-[#1D4ED8] px-4 py-3 font-mono text-sm sm:text-[15px] text-[#0F2140] whitespace-pre-wrap text-left mx-auto max-w-lg">
-                              {activeCard.formula}
-                            </div>
-                            {activeCard.note && (
-                              <p className="text-xs text-[#475569] max-w-lg mx-auto">
-                                {activeCard.note}
-                              </p>
+                        <div className="my-6 space-y-3">
+                          <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 text-slate-400 flex items-center justify-center mx-auto">
+                            <Lock className="w-5 h-5" />
+                          </div>
+                          <h3 className="text-lg sm:text-xl font-bold text-slate-700 leading-snug">
+                            {activeCard.title}
+                          </h3>
+                          <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+                            To‘liq formula, qoida va yechimli misol obuna bilan ochiladi.
+                          </p>
+                        </div>
+
+                        <div className="flex justify-center">
+                          {onOpenSubscription && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenSubscription(PREMIUM_FEATURES.handbook)}
+                              className="btn-gold-soft h-10 px-5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Crown className="w-4 h-4" />
+                              <span>Obuna bilan ochish</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setCardFlipped((prev) => !prev)}
+                        className="w-full min-h-[260px] rounded-2xl border-2 border-[#DCE5F2] bg-white shadow-[0_14px_32px_-20px_rgba(15,33,64,0.25)] p-6 sm:p-8 flex flex-col justify-between text-center hover:border-[#2563EB] transition-all cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2.5 py-0.5 rounded-md bg-[#EFF6FF] border border-[#DBEAFE] text-[#1D4ED8] text-[11px] font-bold">
+                              {TAB_LABELS[activeCard.tab]} · {activeCard.category}
+                            </span>
+                            {!isSubscriptionActive && activeCard.order <= FREE_HANDBOOK_INTRO_COUNT && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-[10.5px] font-bold whitespace-nowrap">
+                                Bepul kirish
+                              </span>
                             )}
-                          </>
-                        )}
-                      </div>
+                          </div>
+                          <span className="text-xs font-bold text-[#64748B] tabular-nums">
+                            {safeCardIndex + 1} / {deckEntries.length}
+                          </span>
+                        </div>
 
-                      <div className="text-xs font-bold text-[#1D4ED8]">
-                        {cardFlipped ? 'Oldingi tomonga qaytish ↑' : 'Javobni ko‘rish uchun bosing ↓'}
-                      </div>
-                    </button>
+                        <div className="my-6 space-y-3">
+                          {!cardFlipped ? (
+                            <>
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
+                                Savol / Mavzu (bosib aylantiring)
+                              </div>
+                              <h3 className="text-xl sm:text-2xl font-extrabold text-[#0F2140] leading-snug">
+                                {activeCard.title}
+                              </h3>
+                              <p className="text-sm text-[#475569] max-w-md mx-auto leading-relaxed">
+                                {activeCard.description}
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-[#15803D]">
+                                Oltin formula / qoida
+                              </div>
+                              <div className="rounded-xl bg-[#F1F5F9] border-l-4 border-l-[#1D4ED8] px-4 py-3 font-mono text-sm sm:text-[15px] text-[#0F2140] whitespace-pre-wrap text-left mx-auto max-w-lg">
+                                {activeCard.formula}
+                              </div>
+                              {activeCard.note && (
+                                <p className="text-xs text-[#475569] max-w-lg mx-auto">
+                                  {activeCard.note}
+                                </p>
+                              )}
+                            </>
+                          )}
+                        </div>
+
+                        <div className="text-xs font-bold text-[#1D4ED8]">
+                          {cardFlipped ? 'Oldingi tomonga qaytish ↑' : 'Javobni ko‘rish uchun bosing ↓'}
+                        </div>
+                      </button>
+                    )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
@@ -899,20 +946,22 @@ export function QuickHandbookView({
                         <span>Oldingi</span>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => toggleMastered(activeCard.id)}
-                        className={`h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border transition-colors ${
-                          masteredSet.has(activeCard.id)
-                            ? 'bg-[#15803D] border-[#15803D] text-white'
-                            : 'bg-[#ECFDF5] border-[#86EFAC] text-[#166534] hover:bg-[#DCFCE7]'
-                        }`}
-                      >
-                        <Check className="w-4 h-4" />
-                        <span>
-                          {masteredSet.has(activeCard.id) ? 'Yodlangan ✓' : 'Yodladim deb belgilash'}
-                        </span>
-                      </button>
+                      {!isActiveCardLocked && (
+                        <button
+                          type="button"
+                          onClick={() => toggleMastered(activeCard.id)}
+                          className={`h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border transition-colors ${
+                            masteredSet.has(activeCard.id)
+                              ? 'bg-[#15803D] border-[#15803D] text-white'
+                              : 'bg-[#ECFDF5] border-[#86EFAC] text-[#166534] hover:bg-[#DCFCE7]'
+                          }`}
+                        >
+                          <Check className="w-4 h-4" />
+                          <span>
+                            {masteredSet.has(activeCard.id) ? 'Yodlangan ✓' : 'Yodladim deb belgilash'}
+                          </span>
+                        </button>
+                      )}
 
                       <button
                         type="button"

@@ -16,11 +16,14 @@ import {
   getDeviceTrialStorageKey,
   getDuelTrialQuestions,
   getExamCountdown,
+  getNodeTrialScope,
+  getTrialFetchSubject,
   hasDeviceTrialQuestions,
   hasDuelTrialQuestions,
   hasReachedDailyFreeLimit,
   isFreeStarterNode,
   isUserSubscriptionActive,
+  matchesTrialScope,
   recordDailyFreeUsage,
   saveDeviceTrialQuestions,
   saveDuelTrialQuestions,
@@ -466,6 +469,41 @@ describe('accessControl', () => {
       // Stored independently from the 5-question practice trial
       assert.notEqual(DUEL_TRIAL_STORAGE_KEY, DEVICE_TRIAL_STORAGE_KEY);
       assert.equal(hasDeviceTrialQuestions('aralash'), false);
+    });
+
+    it('isolates Skill Tree domain trial scopes strictly across all 4 domains', () => {
+      const mathQ = makeQuestion('nm1', '2 + 2 nechaga teng?', 'matematika');
+      const ctQ = { ...makeQuestion('nct1', 'Rostgo‘y va yolg‘onchi mantiqiy xulosa', 'mantiq'), topic: 'Mantiqiy xulosa' };
+      const psQ = { ...makeQuestion('nps1', '5 kishi necha xil usulda qo‘l siqishadi?', 'mantiq'), topic: 'Kombinatorika' };
+      const enQ = { ...makeQuestion('nen1', 'Choose the correct tense verb', 'ingliz_tili'), topic: 'Grammar' };
+
+      const mathScope = getNodeTrialScope('matematika');
+      const ctScope = getNodeTrialScope('critical_thinking');
+      const psScope = getNodeTrialScope('problem_solving');
+      const enScope = getNodeTrialScope('ingliz_tili');
+
+      assert.equal(getTrialFetchSubject(mathScope), 'matematika');
+      assert.equal(getTrialFetchSubject(ctScope), 'mantiq');
+      assert.equal(getTrialFetchSubject(psScope), 'aralash');
+      assert.equal(getTrialFetchSubject(enScope), 'ingliz_tili');
+
+      assert.equal(matchesTrialScope(mathQ, mathScope), true);
+      assert.equal(matchesTrialScope(enQ, mathScope), false);
+      assert.equal(matchesTrialScope(ctQ, ctScope), true);
+      assert.equal(matchesTrialScope(psQ, ctScope), false);
+      assert.equal(matchesTrialScope(psQ, psScope), true);
+      assert.equal(matchesTrialScope(ctQ, psScope), false);
+      assert.equal(matchesTrialScope(enQ, enScope), true);
+      assert.equal(matchesTrialScope(mathQ, enScope), false);
+
+      saveDeviceTrialQuestions([enQ, mathQ, ctQ, psQ], mathScope);
+      assert.deepEqual(getDeviceTrialQuestions([], mathScope).map((q) => q.id), ['nm1']);
+      saveDeviceTrialQuestions([mathQ, ctQ, psQ, enQ], ctScope);
+      assert.deepEqual(getDeviceTrialQuestions([], ctScope).map((q) => q.id), ['nct1']);
+      saveDeviceTrialQuestions([mathQ, ctQ, psQ, enQ], psScope);
+      assert.deepEqual(getDeviceTrialQuestions([], psScope).map((q) => q.id), ['nps1']);
+      saveDeviceTrialQuestions([mathQ, ctQ, psQ, enQ], enScope);
+      assert.deepEqual(getDeviceTrialQuestions([], enScope).map((q) => q.id), ['nen1']);
     });
   });
 });

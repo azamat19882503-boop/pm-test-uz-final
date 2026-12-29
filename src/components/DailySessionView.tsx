@@ -27,9 +27,12 @@ import {
   DEVICE_TRIAL_REPLAY_MESSAGE,
   getDailyFreeUsage,
   getDeviceTrialQuestions,
+  getNodeTrialScope,
+  getTrialFetchSubject,
   hasDeviceTrialQuestions,
   isFreeStarterNode,
   isUserSubscriptionActive,
+  matchesTrialScope,
   recordDailyFreeUsage,
   saveDeviceTrialQuestions,
   type PremiumFeatureInfo,
@@ -149,8 +152,15 @@ export function DailySessionView({
   );
   const [sessionUsedDailyQuota, setSessionUsedDailyQuota] = useState(false);
 
+  const selectedNodeDomain = selectedNodeId
+    ? SKILL_NODES.find((n) => n.id === selectedNodeId)?.domain
+    : undefined;
   const activeTrialScope: TrialScope =
-    mode === 'adaptive' && !selectedNodeId ? selectedSubject : 'aralash';
+    mode === 'adaptive'
+      ? selectedNodeDomain
+        ? getNodeTrialScope(selectedNodeDomain)
+        : selectedSubject
+      : 'aralash';
   const hasDeviceTrial = useMemo(
     () => isUnsubscribed && hasDeviceTrialQuestions(activeTrialScope),
     [isUnsubscribed, activeTrialScope, trialVersion],
@@ -248,7 +258,16 @@ export function DailySessionView({
         : isQuotaSession
           ? Math.min(rawCount, DAILY_FREE_LIMIT)
           : rawCount;
-      const trialScope: TrialScope = m === 'adaptive' && !nodeId ? subj : 'aralash';
+      const targetNodeDomain = nodeId
+        ? SKILL_NODES.find((n) => n.id === nodeId)?.domain
+        : undefined;
+      const trialScope: TrialScope =
+        m === 'adaptive'
+          ? targetNodeDomain
+            ? getNodeTrialScope(targetNodeDomain)
+            : subj
+          : 'aralash';
+      const fetchScope = getTrialFetchSubject(trialScope);
       let picked: Question[] = [];
 
       if (isTrialSession && hasDeviceTrialQuestions(trialScope)) {
@@ -257,7 +276,7 @@ export function DailySessionView({
         if (trialPicked.length === 0 && onEnsureSubjectQuestions) {
           setStartingSession(true);
           try {
-            const loaded = await onEnsureSubjectQuestions(trialScope);
+            const loaded = await onEnsureSubjectQuestions(fetchScope);
             if (loaded.length > 0) {
               poolForTrial = loaded.filter((q) => q.status === 'published');
               trialPicked = getDeviceTrialQuestions(poolForTrial, trialScope);
@@ -316,9 +335,19 @@ export function DailySessionView({
         } else {
           let pool = publishedQuestions;
           if (onEnsureSubjectQuestions) {
-            const scope: Subject | 'aralash' = nodeId ? 'aralash' : subj;
+            const scope: Subject | 'aralash' = nodeId ? fetchScope : subj;
             const hasAllThree = new Set(pool.map((q) => q.subject)).size >= 3;
-            if ((scope === 'aralash' && !hasAllThree) || (scope !== 'aralash' && !pool.some((q) => q.subject === scope))) {
+            const needsDomainFill = Boolean(
+              nodeId &&
+                targetNodeDomain &&
+                isTrialSession &&
+                pool.filter((q) => matchesTrialScope(q, trialScope)).length < count,
+            );
+            if (
+              needsDomainFill ||
+              (scope === 'aralash' && !hasAllThree) ||
+              (scope !== 'aralash' && !pool.some((q) => q.subject === scope))
+            ) {
               setStartingSession(true);
               try {
                 const loaded = await onEnsureSubjectQuestions(scope);
@@ -328,15 +357,47 @@ export function DailySessionView({
               }
             }
           }
-          if (nodeId) {
+          const wrongIds = userProfile?.wrongQuestionIds || localWrongIds;
+          if (nodeId && targetNodeDomain && isTrialSession) {
+            const seenIds = new Set<string>();
+            const seededFromTrials: Question[] = [];
+            const priorTrialSources: Question[] = [
+              ...getDeviceTrialQuestions(pool, 'aralash'),
+              ...(fetchScope !== 'aralash' ? getDeviceTrialQuestions(pool, fetchScope) : []),
+            ];
+            for (const q of priorTrialSources) {
+              if (seededFromTrials.length >= count) break;
+              if (!seenIds.has(q.id) && matchesTrialScope(q, trialScope)) {
+                seenIds.add(q.id);
+                seededFromTrials.push(q);
+              }
+            }
+            const remaining = count - seededFromTrials.length;
+            const domainPool = pool.filter(
+              (q) => matchesTrialScope(q, trialScope) && !seenIds.has(q.id),
+            );
+            const nodePool = domainPool.filter((q) => classifyQuestionSkill(q).nodeId === nodeId);
+            const extraNodePicked =
+              remaining > 0 && nodePool.length > 0
+                ? selectAdaptiveQuestionOrder(nodePool, theta, remaining, wrongIds)
+                : [];
+            for (const q of extraNodePicked) seenIds.add(q.id);
+            const stillRemaining = count - seededFromTrials.length - extraNodePicked.length;
+            const restDomainPool = domainPool.filter((q) => !seenIds.has(q.id));
+            const extraDomainPicked =
+              stillRemaining > 0 && restDomainPool.length > 0
+                ? selectAdaptiveQuestionOrder(restDomainPool, theta, stillRemaining, wrongIds)
+                : [];
+            picked = [...seededFromTrials, ...extraNodePicked, ...extraDomainPicked].slice(0, count);
+          } else if (nodeId) {
             const byNode = pool.filter((q) => classifyQuestionSkill(q).nodeId === nodeId);
             if (byNode.length > 0) pool = byNode;
-            picked = selectAdaptiveQuestionOrder(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
+            picked = selectAdaptiveQuestionOrder(pool, theta, count, wrongIds);
           } else if (subj === 'aralash') {
-            picked = selectBalancedMixedQuestions(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
+            picked = selectBalancedMixedQuestions(pool, theta, count, wrongIds);
           } else {
             pool = pool.filter((q) => q.subject === subj);
-            picked = selectAdaptiveQuestionOrder(pool, theta, count, userProfile?.wrongQuestionIds || localWrongIds);
+            picked = selectAdaptiveQuestionOrder(pool, theta, count, wrongIds);
           }
           if (picked.length < Math.min(count, 5) && nodeId) {
             picked = [...picked, ...generateDynamicBatch(Math.min(count, 5) - picked.length, nodeId)];

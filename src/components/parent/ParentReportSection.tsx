@@ -149,7 +149,7 @@ export function ParentReportSection({
                 ? 'Yaratilmoqda...'
                 : isProActive
                   ? 'Batafsil matn yaratish'
-                  : 'AI hisobotni ochish'}
+                  : 'Hisobotni ochish'}
             </span>
           </button>
           <button

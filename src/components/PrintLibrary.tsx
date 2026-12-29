@@ -36,7 +36,7 @@ const PDF_CARDS: PrintCardMeta[] = [
   {
     id: 'handbook_36',
     eyebrow: 'Asosiy qo‘llanma · 9 sahifa',
-    title: '36 Haftalik Yakuniy Bilimlar va Formulalar Qo‘llanmasi',
+    title: '26 Haftalik Yakuniy Bilimlar va Formulalar Qo‘llanmasi',
     description:
       '16 ta C-toifa matematika formulasi, tanqidiy fikrlash, muammoli masalalar, B1 ingliz tili va javoblar varaqasi tartibi.',
     meta: '9 sahifa · A4 · Oflayn o‘qish va chop etish',

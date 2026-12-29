@@ -64,7 +64,7 @@ export function SessionExplanationBox({
               className="btn-gold-soft min-h-10 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer max-w-full leading-snug"
             >
               <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>Batafsil yechim va AI tushuntirishini ko&apos;rish uchun obunani faollashtiring 🔒</span>
+              <span>Batafsil yechim va ustoz tushuntirishini ko&apos;rish uchun obunani faollashtiring 🔒</span>
             </button>
           </div>
         </div>

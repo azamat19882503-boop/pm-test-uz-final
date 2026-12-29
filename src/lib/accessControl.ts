@@ -1,13 +1,13 @@
-import type { Question, Subject, UserProfile } from '../types.ts';
+import type { Question, SkillDomain, Subject, UserProfile } from '../types.ts';
 import { getTodayDateKey } from './gamification.ts';
-import { SKILL_NODES } from './skillTree.ts';
+import { classifyQuestionSkill, SKILL_NODES } from './skillTree.ts';
 
 export const DAILY_FREE_LIMIT = 5;
 
 export const DAILY_FREE_LIMIT_MESSAGE =
   "Bugungi 5 ta bepul mashqni a'lo darajada bajardingiz! Ertaga yana 5 ta bepul savol ochiladi yoki hoziroq cheksiz mashqlar uchun obunani faollashtiring";
 
-export const FREE_HANDBOOK_INTRO_COUNT = 3;
+export const FREE_HANDBOOK_INTRO_COUNT = 1;
 
 export const FREE_STARTER_NODE_IDS: ReadonlySet<string> = new Set(
   SKILL_NODES.filter((n) => n.order === 1).map((n) => n.id),
@@ -170,12 +170,36 @@ export function hasReachedDailyFreeLimit(uid: string): boolean {
   return getDailyFreeUsage(uid).completedCount >= DAILY_FREE_LIMIT;
 }
 
-export type TrialScope = Subject | 'aralash';
+export type TrialScope = Subject | 'aralash' | `node_${SkillDomain}`;
 
 export const DEVICE_TRIAL_LIMIT = 5;
 export const DEVICE_TRIAL_STORAGE_KEY = 'pm_device_trial_v1';
 export const DEVICE_TRIAL_REPLAY_MESSAGE =
   "Obunasiz rejimda har bir yo‘nalish bo‘yicha ko‘pi bilan 5 ta bepul sinov savoli taqdim etiladi. «Sinov testini qayta ishlash» tugmasi orqali o‘sha 5 ta savolni qayta ishlashingiz mumkin; yangi va cheksiz testlar uchun obunani faollashtiring.";
+
+export function getNodeTrialScope(domain: SkillDomain): TrialScope {
+  return `node_${domain}`;
+}
+
+export function getTrialFetchSubject(scope: TrialScope): Subject | 'aralash' {
+  if (scope === 'aralash' || scope === 'node_problem_solving') return 'aralash';
+  if (scope === 'node_matematika') return 'matematika';
+  if (scope === 'node_critical_thinking') return 'mantiq';
+  if (scope === 'node_ingliz_tili') return 'ingliz_tili';
+  return scope;
+}
+
+export function matchesTrialScope(
+  q: Pick<Question, 'subject' | 'topic' | 'prompt' | 'domain' | 'nodeId'>,
+  scope: TrialScope,
+): boolean {
+  if (scope === 'aralash') return true;
+  if (scope.startsWith('node_')) {
+    const targetDomain = scope.slice('node_'.length) as SkillDomain;
+    return classifyQuestionSkill(q).domain === targetDomain;
+  }
+  return q.subject === scope;
+}
 
 export function getDeviceTrialStorageKey(scope: TrialScope = 'aralash'): string {
   if (scope === 'aralash') return DEVICE_TRIAL_STORAGE_KEY;
@@ -209,7 +233,7 @@ function readRawDeviceTrial(scope: TrialScope = 'aralash'): StoredDeviceTrial | 
                   typeof q.prompt === 'string' &&
                   Array.isArray(q.options) &&
                   q.options.length === 4 &&
-                  (scope === 'aralash' || q.subject === scope),
+                  matchesTrialScope(q, scope),
               ),
           )
           .slice(0, DEVICE_TRIAL_LIMIT)
@@ -239,10 +263,7 @@ export function getDeviceTrialQuestions(
   const stored = readRawDeviceTrial(scope);
   if (!stored) return [];
   if (stored.questions && stored.questions.length > 0) {
-    const matching =
-      scope === 'aralash'
-        ? stored.questions
-        : stored.questions.filter((q) => q.subject === scope);
+    const matching = stored.questions.filter((q) => matchesTrialScope(q, scope));
     if (matching.length > 0) {
       return matching.slice(0, DEVICE_TRIAL_LIMIT);
     }
@@ -250,7 +271,7 @@ export function getDeviceTrialQuestions(
   if (fallbackPool.length === 0) return [];
   const byId = new Map<string, Question>();
   for (const q of fallbackPool) {
-    if (scope === 'aralash' || q.subject === scope) {
+    if (matchesTrialScope(q, scope)) {
       byId.set(q.id, q);
     }
   }
@@ -263,7 +284,7 @@ export function getDeviceTrialQuestions(
 }
 
 /**
- * Locks a device's 5-question trial test per subject scope once. Subsequent calls
+ * Locks a device's 5-question trial test per subject/node scope once. Subsequent calls
  * preserve the original set so non-subscribed users always replay the same 5 questions.
  */
 export function saveDeviceTrialQuestions(
@@ -273,16 +294,12 @@ export function saveDeviceTrialQuestions(
 ): Question[] {
   const existing = opts?.forceReplace ? null : readRawDeviceTrial(scope);
   if (existing && existing.questions && existing.questions.length > 0) {
-    const matching =
-      scope === 'aralash'
-        ? existing.questions
-        : existing.questions.filter((q) => q.subject === scope);
+    const matching = existing.questions.filter((q) => matchesTrialScope(q, scope));
     if (matching.length > 0) {
       return matching.slice(0, DEVICE_TRIAL_LIMIT);
     }
   }
-  const filtered =
-    scope === 'aralash' ? questions : questions.filter((q) => q.subject === scope);
+  const filtered = questions.filter((q) => matchesTrialScope(q, scope));
   const subset = filtered.slice(0, DEVICE_TRIAL_LIMIT);
   if (subset.length === 0) {
     return [];
