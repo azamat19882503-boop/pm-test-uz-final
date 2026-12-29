@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { adminFetch } from '../../lib/adminApi.ts';
 import { Clock, Lock, RefreshCw, Search, ShieldCheck, Unlock } from 'lucide-react';
 import type { BotDisplayConfig, PendingApprovalItem, SubPlan, SubStatus, TelegramSubscriberItem } from './types';
 import { ADMIN_PAGE_SIZE, AdminPagination } from './AdminPagination.tsx';
@@ -103,7 +104,7 @@ export function AdminSubscriptionsTab({
     setBusy(true);
     setNotice('');
     try {
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -183,7 +184,7 @@ export function AdminSubscriptionsTab({
     setBusy(true);
     setNotice('');
     try {
-      const res = await fetch(`/api/admin/approvals/${encodeURIComponent(item.userId)}/approve`, {
+      const res = await adminFetch(`/api/admin/approvals/${encodeURIComponent(item.userId)}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ days: item.days }),
@@ -216,7 +217,7 @@ export function AdminSubscriptionsTab({
     setBusy(true);
     setNotice('');
     try {
-      const res = await fetch(`/api/admin/approvals/${encodeURIComponent(item.userId)}/reject`, {
+      const res = await adminFetch(`/api/admin/approvals/${encodeURIComponent(item.userId)}/reject`, {
         method: 'POST',
       });
       const data = await res.json().catch(() => ({}));

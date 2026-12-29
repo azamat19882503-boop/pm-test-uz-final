@@ -1,6 +1,11 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import type { Request, Response } from 'express';
+import {
+  getDefaultBotUsername,
+  getDefaultChannelUsername,
+  getDefaultSubBotUsername,
+} from './platformConfig.js';
 
 export const ADMIN_STATE_FILE = '/tmp/pm_mentis_admin_state.json';
 
@@ -192,15 +197,23 @@ export function sanitizeString(value: unknown, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }
 
+export function getClientIp(req: Request): string {
+  const realIp = typeof req.headers['x-real-ip'] === 'string' ? req.headers['x-real-ip'].trim() : '';
+  const vercelFwd =
+    typeof req.headers['x-vercel-forwarded-for'] === 'string'
+      ? req.headers['x-vercel-forwarded-for'].split(',')[0].trim()
+      : '';
+  const fwd =
+    typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for'].split(',')[0].trim()
+      : '';
+  return (vercelFwd || realIp || fwd || req.socket.remoteAddress || 'unknown').slice(0, 64);
+}
+
 export function createRateLimiter(maxRequests: number, windowMs: number, message: string) {
   const buckets = new Map<string, { count: number; resetAt: number }>();
   return (req: Request, res: Response, next: () => void) => {
-    const ip =
-      (typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0].trim()
-        : '') ||
-      req.socket.remoteAddress ||
-      'unknown';
+    const ip = getClientIp(req);
     const now = Date.now();
     const bucket = buckets.get(ip);
     if (!bucket || now >= bucket.resetAt) {
@@ -213,7 +226,9 @@ export function createRateLimiter(maxRequests: number, windowMs: number, message
       return next();
     }
     if (bucket.count >= maxRequests) {
-      return res.status(429).json({ error: message });
+      const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({ error: message, retryAfterSeconds: retryAfterSec });
     }
     bucket.count += 1;
     return next();
@@ -244,9 +259,9 @@ function createDefaultAdminState(): AdminOperationalState {
       todayQuestionId: '',
     },
     botConfig: {
-      botUsername: '@PM_Mentis_bot',
-      subBotUsername: '@PM_Test_uz_bot',
-      channelUsername: sanitizeString(process.env.TELEGRAM_CHANNEL_USERNAME || '@PM_Mentis_uz', 64),
+      botUsername: getDefaultBotUsername(),
+      subBotUsername: getDefaultSubBotUsername(),
+      channelUsername: getDefaultChannelUsername(),
       channelId: sanitizeString(process.env.TELEGRAM_CHANNEL_ID || '', 64),
       cardNumber: '',
       cardHolder: 'Nishanov Azamat',

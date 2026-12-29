@@ -3,11 +3,13 @@ import type { Express, Request, Response } from 'express';
 import {
   createRateLimiter,
   flushPersistAdminState,
+  getClientIp,
   loadAdminState,
   sanitizeString,
   syncExpiredSubscribers,
   type AdminOperationalState,
 } from '../shared.js';
+import { DEFAULT_SUB_BOT_HANDLE, sanitizeTelegramHandle } from '../platformConfig.js';
 
 export interface VerifiedTelegramUser {
   telegramId: string;
@@ -18,6 +20,62 @@ export interface VerifiedTelegramUser {
 
 export const TELEGRAM_LOGIN_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_TG_LOGINS = 200;
+
+const CODE_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const CODE_MAX_FAILS_PER_IP = 8;
+const CODE_MAX_FAILS_GLOBAL = 60;
+const CODE_MAX_TRACKED_IPS = 5000;
+
+interface FailureBucket {
+  count: number;
+  resetAt: number;
+}
+
+const codeIpFailures = new Map<string, FailureBucket>();
+let codeGlobalFailures: FailureBucket = { count: 0, resetAt: 0 };
+
+function pruneFailureBuckets(now: number): void {
+  if (codeIpFailures.size <= CODE_MAX_TRACKED_IPS) return;
+  for (const [k, v] of codeIpFailures) {
+    if (now >= v.resetAt) codeIpFailures.delete(k);
+  }
+}
+
+function getCodeLockoutSeconds(ip: string, now: number): number {
+  if (codeGlobalFailures.resetAt > now && codeGlobalFailures.count >= CODE_MAX_FAILS_GLOBAL) {
+    return Math.max(1, Math.ceil((codeGlobalFailures.resetAt - now) / 1000));
+  }
+  const bucket = codeIpFailures.get(ip);
+  if (bucket && bucket.resetAt > now && bucket.count >= CODE_MAX_FAILS_PER_IP) {
+    return Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  }
+  return 0;
+}
+
+function recordCodeFailure(ip: string, now: number): void {
+  pruneFailureBuckets(now);
+  const existing = codeIpFailures.get(ip);
+  if (!existing || now >= existing.resetAt) {
+    codeIpFailures.set(ip, { count: 1, resetAt: now + CODE_FAIL_WINDOW_MS });
+  } else {
+    existing.count += 1;
+  }
+  if (now >= codeGlobalFailures.resetAt) {
+    codeGlobalFailures = { count: 1, resetAt: now + CODE_FAIL_WINDOW_MS };
+  } else {
+    codeGlobalFailures.count += 1;
+  }
+}
+
+function clearCodeFailures(ip: string): void {
+  codeIpFailures.delete(ip);
+}
+
+function matchesAccessCodeConstantTime(storedCode: string, providedCode: string): boolean {
+  const a = crypto.createHash('sha256').update(storedCode.toUpperCase()).digest();
+  const b = crypto.createHash('sha256').update(providedCode.toUpperCase()).digest();
+  return crypto.timingSafeEqual(a, b);
+}
 
 export function prunePendingTelegramLogins(state: AdminOperationalState): boolean {
   const now = Date.now();
@@ -143,10 +201,8 @@ export function buildTelegramSessionPayload(user: VerifiedTelegramUser, state: A
   };
 }
 
-export function sanitizeBotHandle(raw: string, fallback = 'PM_Test_uz_bot'): string {
-  const cleaned = raw.trim().replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
-  if (!cleaned || cleaned === 'PM_Mentis_obuna_bot') return fallback;
-  return cleaned.length >= 4 ? cleaned : fallback;
+export function sanitizeBotHandle(raw: string, fallback = DEFAULT_SUB_BOT_HANDLE): string {
+  return sanitizeTelegramHandle(raw, fallback);
 }
 
 export function approvePendingTelegramLogin(
@@ -194,7 +250,7 @@ export function verifyTelegramWebhookSecret(headerValue: unknown): boolean {
 export function registerTelegramAuthRoutes(app: Express): void {
   app.use(
     '/api/auth/telegram-code',
-    createRateLimiter(10, 60_000, 'Juda ko‘p kod urinishi. 1 daqiqadan keyin qayta urinib ko‘ring.'),
+    createRateLimiter(5, 60_000, 'Juda ko‘p kod urinishi. 1 daqiqadan keyin qayta urinib ko‘ring.'),
   );
   app.use(
     '/api/auth/telegram-webapp',
@@ -288,23 +344,41 @@ export function registerTelegramAuthRoutes(app: Express): void {
     return res.json({ ok: true, status: 'approved', user: sessionUser });
   });
 
-  // Quick login via PM-XXXXXX subscription access code (no password/phone needed)
+  // Quick login via PM-XXXXXX subscription access code (protected with rate limit, lockout & timing-safe match)
   app.post('/api/auth/telegram-code', (req: Request, res: Response) => {
+    const now = Date.now();
+    const ip = getClientIp(req);
+    const lockoutSeconds = getCodeLockoutSeconds(ip, now);
+    if (lockoutSeconds > 0) {
+      const waitMinutes = Math.max(1, Math.ceil(lockoutSeconds / 60));
+      res.setHeader('Retry-After', String(lockoutSeconds));
+      return res.status(429).json({
+        error: `Juda ko‘p noto‘g‘ri kod kiritildi. Xavfsizlik uchun ${waitMinutes} daqiqadan keyin qayta urinib ko‘ring.`,
+        retryAfterSeconds: lockoutSeconds,
+      });
+    }
+
     const rawCode = sanitizeString(req.body?.code, 20).toUpperCase().replace(/\s+/g, '');
     if (!/^PM-[A-Z0-9]{4,8}$/.test(rawCode)) {
+      recordCodeFailure(ip, now);
       return res.status(400).json({ error: 'Kirish kodi PM-XXXXXX formatida bo‘lishi kerak.' });
     }
     const state = loadAdminState();
     syncExpiredSubscribers(state);
-    const matched = Object.values(state.subscribers).find(
-      (s) => s.accessCode && s.accessCode.toUpperCase() === rawCode,
-    );
+    let matched: AdminOperationalState['subscribers'][string] | undefined;
+    for (const sub of Object.values(state.subscribers)) {
+      if (sub.accessCode && matchesAccessCodeConstantTime(sub.accessCode, rawCode)) {
+        matched = sub;
+      }
+    }
     if (!matched) {
+      recordCodeFailure(ip, now);
       return res.status(404).json({ error: 'Bunday kirish kodi topilmadi. Kodni tekshirib qayta kiriting.' });
     }
     if (matched.status === 'blocked') {
       return res.status(403).json({ error: 'Bu akkaunt vaqtincha bloklangan. Administrator bilan bog‘laning.' });
     }
+    clearCodeFailures(ip);
     const sessionUser = buildTelegramSessionPayload(
       {
         telegramId: matched.telegramId,

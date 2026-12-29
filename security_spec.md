@@ -1,4 +1,4 @@
-# PM-Mentis Firestore Security Specification
+# PM-Ustoz Firestore Security Specification
 
 ## 1. Data Invariants
 1. **PII Isolation**: Student email addresses live solely inside `/users/{userId}` and can only be read by the document owner or a verified Teacher Admin. Public leaderboard standings live in `/leaderboard/{userId}` with zero PII.

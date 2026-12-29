@@ -3,6 +3,7 @@ import { hasConfiguredGeminiKey, registerAiRoutes } from './aiRoutes.js';
 import { registerAdminRoutes } from './adminRoutes.js';
 import { registerTelegramBotRoutes } from './telegramBot.js';
 import { createBaseServerlessApp } from './serverlessHelper.js';
+import { getFirebaseProjectId } from './firebaseToken.js';
 
 /**
  * Shared Express application mounting all `/api/*` routes for local/preview server (`server.ts`).
@@ -16,6 +17,7 @@ export function createApiApp(): Express {
       uptimeSeconds: Math.round(process.uptime()),
       runtime: process.env.VERCEL ? 'vercel-serverless' : 'node-server',
       aiConfigured: hasConfiguredGeminiKey(),
+      firebaseConfigured: Boolean(getFirebaseProjectId()),
       telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
       subBotConfigured: Boolean((process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()),
     });

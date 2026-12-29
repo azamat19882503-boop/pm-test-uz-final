@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { adminFetch } from '../../lib/adminApi.ts';
 import { Bot, Megaphone, RefreshCw, Send, Trophy } from 'lucide-react';
 import type { Question, UserProfile } from '../../types';
 import type {
@@ -149,7 +150,7 @@ export function AdminTelegramTab({
     setBusy('inactive_check');
     setNotice('');
     try {
-      const res = await fetch('/api/admin/telegram/remind-inactive', {
+      const res = await adminFetch('/api/admin/telegram/remind-inactive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -183,7 +184,7 @@ export function AdminTelegramTab({
     setBusy('inactive_send');
     setNotice('');
     try {
-      const res = await fetch('/api/admin/telegram/remind-inactive', {
+      const res = await adminFetch('/api/admin/telegram/remind-inactive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -224,7 +225,7 @@ export function AdminTelegramTab({
     setBusy(key);
     setNotice('');
     try {
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

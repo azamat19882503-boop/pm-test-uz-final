@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import type { AppView, UserGrade, UserProfile } from '../types.ts';
+import type { UserGrade, UserProfile } from '../types.ts';
 import {
   auth,
   checkIsAdmin,
@@ -33,14 +33,12 @@ interface UseAppAuthOptions {
   refreshPublicData: (adminFlag: boolean, forceRefresh?: boolean) => Promise<void>;
   onAdminStudentsLoad: () => Promise<void>;
   onAdminStudentsClear: () => void;
-  onUnlockAdminNavigate: (view: AppView) => void;
 }
 
 export function useAppAuth({
   refreshPublicData,
   onAdminStudentsLoad,
   onAdminStudentsClear,
-  onUnlockAdminNavigate,
 }: UseAppAuthOptions) {
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -53,29 +51,11 @@ export function useAppAuth({
   const [authBannerError, setAuthBannerError] = useState('');
   const [inTelegramWebApp, setInTelegramWebApp] = useState<boolean>(() => isTelegramWebApp());
   const [isAdmin, setIsAdmin] = useState(false);
-  const [adminPinUnlocked, setAdminPinUnlocked] = useState<boolean>(() => {
-    try {
-      return window.sessionStorage.getItem('pm_admin_pin_unlocked_v1') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [urlAdminMode] = useState<boolean>(() => {
-    try {
-      const param = new URLSearchParams(window.location.search).get('admin');
-      return param === 'true' || param === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [pinModalOpen, setPinModalOpen] = useState(false);
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState('');
 
-  // Show the admin panel to verified admin emails, ?admin=true/?admin=1, or 2503 PIN unlock.
-  const PREVIEW_AS_USER = false;
-  const isAdminUnlocked = isAdmin || adminPinUnlocked || urlAdminMode;
-  const showAdminUi = isAdminUnlocked && !PREVIEW_AS_USER;
+  // Admin UI is restricted strictly to verified Firebase admin accounts.
+  // All privileged backend endpoints independently verify the Firebase ID token.
+  const isAdminUnlocked = isAdmin;
+  const showAdminUi = isAdmin;
 
   const onAdminStudentsLoadRef = useRef(onAdminStudentsLoad);
   const onAdminStudentsClearRef = useRef(onAdminStudentsClear);
@@ -86,21 +66,11 @@ export function useAppAuth({
 
   useEffect(() => {
     setInTelegramWebApp(isTelegramWebApp());
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'u') {
-        e.preventDefault();
-        setPinError('');
-        setPinInput('');
-        setPinModalOpen(true);
-      } else if (e.key === 'Escape') {
-        setPinModalOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    try {
+      window.sessionStorage.removeItem('pm_admin_pin_unlocked_v1');
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   const handleTelegramSession = useCallback((session: TelegramSession) => {
@@ -212,30 +182,6 @@ export function useAppAuth({
     });
     return unsub;
   }, [refreshPublicData]);
-
-  const handlePinSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (pinInput.trim() === '2503') {
-      setAdminPinUnlocked(true);
-      try {
-        window.sessionStorage.setItem('pm_admin_pin_unlocked_v1', '1');
-      } catch {
-        // ignore storage errors
-      }
-      setPinModalOpen(false);
-      setPinInput('');
-      setPinError('');
-      onUnlockAdminNavigate('admin');
-    } else {
-      setPinError('PIN-kod noto‘g‘ri. Qayta urinib ko‘ring.');
-    }
-  };
-
-  const openPinModal = useCallback(() => {
-    setPinError('');
-    setPinInput('');
-    setPinModalOpen(true);
-  }, []);
 
   const handleSignIn = async () => {
     setAuthBannerError('');
@@ -386,14 +332,6 @@ export function useAppAuth({
     isAdmin,
     isAdminUnlocked,
     showAdminUi,
-    pinModalOpen,
-    setPinModalOpen,
-    pinInput,
-    setPinInput,
-    pinError,
-    setPinError,
-    handlePinSubmit,
-    openPinModal,
     handleTelegramSession,
     handleSignIn,
     handleSignOut,

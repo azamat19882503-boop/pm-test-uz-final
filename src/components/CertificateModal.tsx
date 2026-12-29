@@ -3,6 +3,7 @@ import { Award, Check, Download, Lock, Printer, ShieldCheck, X } from 'lucide-re
 import { PREMIUM_FEATURES, type PremiumFeatureInfo } from '../lib/accessControl.ts';
 import { ShareButton } from './ShareButton.tsx';
 import { PremiumBadge } from './PremiumBadge.tsx';
+import { PLATFORM_CONFIG } from '../lib/platformConfig.ts';
 
 export interface CertificateData {
   studentName: string;
@@ -249,7 +250,7 @@ function drawCertificateCanvas(
   ctx.font = '800 30px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('PM-Ustoz (pm-test.uz) · PREZIDENT MAKTABIGA TAYYORLOV', W / 2, pillY + pillH / 2 + 1);
+  ctx.fillText(`PM-Ustoz (${PLATFORM_CONFIG.siteDomain}) · PREZIDENT MAKTABIGA TAYYORLOV`, W / 2, pillY + pillH / 2 + 1);
   ctx.restore();
 
   // Three golden stars crest
@@ -422,7 +423,7 @@ function drawCertificateCanvas(
 
   ctx.fillStyle = '#93C5FD';
   ctx.font = '700 22px "IBM Plex Mono", monospace';
-  ctx.fillText('pm-test.uz', sealX, sealY + 58);
+  ctx.fillText(PLATFORM_CONFIG.siteDomain, sealX, sealY + 58);
   ctx.restore();
 
   // Left: Date
@@ -460,7 +461,7 @@ function drawCertificateCanvas(
   ctx.fillStyle = '#0F2140';
   ctx.font = '700 25px "Plus Jakarta Sans", system-ui, sans-serif';
   ctx.fillText(
-    'PM-Ustoz (pm-test.uz) — Prezident maktablariga tayyorgarlik platformasi',
+    `PM-Ustoz (${PLATFORM_CONFIG.siteDomain}) — Prezident maktablariga tayyorgarlik platformasi`,
     W / 2,
     1546,
   );
@@ -583,7 +584,7 @@ export function CertificateModal({
   };
 
   const displayName = nameInput.trim() || 'Farzandimiz';
-  const telegramShareText = `🎉 Tabriklang! ${displayName} PM-Ustoz (pm-test.uz) platformasida «${data.achievementTitle}» bo‘yicha ${data.percent}% (${data.scoreLabel}) natija bilan Faxriy Sertifikat oldi!\n\n📅 Sana: ${dateLabel}\n🏅 Sertifikat raqami: ${certId}`;
+  const telegramShareText = `🎉 Tabriklang! ${displayName} PM-Ustoz (${PLATFORM_CONFIG.siteDomain}) platformasida «${data.achievementTitle}» bo‘yicha ${data.percent}% (${data.scoreLabel}) natija bilan Faxriy Sertifikat oldi!\n\n📅 Sana: ${dateLabel}\n🏅 Sertifikat raqami: ${certId}`;
 
   return (
     <div className="print-modal-root fixed inset-0 z-50 bg-[#0F2140]/70 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 flex items-center justify-center">
@@ -599,7 +600,7 @@ export function CertificateModal({
                 Shaxsiy Faxriy Sertifikat
               </h2>
               <p className="text-xs text-[#425470]">
-                PM-Ustoz (pm-test.uz) · Ism-familiyani tekshiring, PNG rasm sifatida yuklab oling yoki Telegram’da ulashing.
+                PM-Ustoz ({PLATFORM_CONFIG.siteDomain}) · Ism-familiyani tekshiring, PNG rasm sifatida yuklab oling yoki Telegram’da ulashing.
               </p>
             </div>
           </div>
@@ -637,13 +638,13 @@ export function CertificateModal({
             <canvas
               ref={canvasRef}
               className="w-full h-auto block"
-              aria-label="PM-Ustoz (pm-test.uz) faxriy sertifikati"
+              aria-label={`PM-Ustoz (${PLATFORM_CONFIG.siteDomain}) faxriy sertifikati`}
             />
           </div>
           <div className="no-print mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-[#425470]">
             <ShieldCheck className="w-4 h-4 text-[#059669]" />
             <span>
-              <strong className="text-[#0F2140]">PM-Ustoz (pm-test.uz)</strong> · Rasmiy raqam:{' '}
+              <strong className="text-[#0F2140]">PM-Ustoz ({PLATFORM_CONFIG.siteDomain})</strong> · Rasmiy raqam:{' '}
               <strong className="font-mono text-[#0F2140]">{certId}</strong> · {dateLabel}
             </span>
           </div>
@@ -687,7 +688,7 @@ export function CertificateModal({
           <ShareButton
             mode="telegram"
             variant="telegram"
-            shareUrl="https://pm-test.uz"
+            shareUrl={PLATFORM_CONFIG.siteUrl}
             label="Telegram'da ulashish"
             text={telegramShareText}
           />

@@ -1,6 +1,6 @@
 {
-  "name": "Remix pm-test.uz",
-  "description": "Imported from GitHub: azamat19882503-boop/pm-test",
+  "name": "PM-Ustoz",
+  "description": "PM-Ustoz (pm-test.uz) — Prezident maktablariga tayyorgarlik platformasi",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

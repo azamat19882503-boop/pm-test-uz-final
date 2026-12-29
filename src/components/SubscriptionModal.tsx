@@ -17,6 +17,8 @@ import {
 import type { UserProfile } from '../types.ts';
 import type { PremiumFeatureInfo } from '../lib/accessControl.ts';
 import { isValidSafeDataUrl } from '../lib/visualSanitizer.ts';
+import { PLATFORM_CONFIG, sanitizeTelegramHandle } from '../lib/platformConfig.ts';
+import { fetchWithTimeout, isFetchTimeoutError, readJsonSafe } from '../lib/http.ts';
 
 export type PaidSubscriptionPlan = '30d' | '90d' | '180d';
 
@@ -100,9 +102,9 @@ interface PublicSubConfig {
 }
 
 const DEFAULT_SUB_CONFIG: PublicSubConfig = {
-  subBotUsername: '@PM_Test_uz_bot',
-  botUsername: '@PM_Mentis_bot',
-  channelUsername: '@PM_Mentis_uz',
+  subBotUsername: PLATFORM_CONFIG.subBotUsername,
+  botUsername: PLATFORM_CONFIG.botUsername,
+  channelUsername: PLATFORM_CONFIG.channelUsername,
   cardNumber: '',
   cardHolder: '',
   discountCode: '',
@@ -167,11 +169,6 @@ async function compressReceiptScreenshot(file: File): Promise<string> {
   }
 }
 
-function sanitizeTelegramHandle(raw: string, fallback = 'PM_Test_uz_bot'): string {
-  const cleaned = raw.trim().replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
-  return cleaned.length >= 4 ? cleaned : fallback;
-}
-
 interface SubscriptionModalProps {
   open: boolean;
   initialPlan?: PaidSubscriptionPlan;
@@ -218,8 +215,8 @@ export function SubscriptionModal({
     setFullName((prev) => prev || userProfile?.displayName || '');
 
     let cancelled = false;
-    fetch('/api/subscriptions/config')
-      .then((res) => (res.ok ? res.json() : null))
+    fetchWithTimeout('/api/subscriptions/config', {}, 12_000)
+      .then((res) => (res.ok ? readJsonSafe<Record<string, unknown>>(res) : null))
       .then((data) => {
         if (cancelled || !data || typeof data !== 'object') return;
         setConfig({
@@ -331,32 +328,45 @@ export function SubscriptionModal({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/subscriptions/submit-receipt', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          plan: activePlan.id,
-          fullName: trimmedName,
-          telegramId: /^\d{5,20}$/.test(numericId) && !contact.trim().startsWith('+') ? numericId : '',
-          username: tgUsername,
-          contact: contact.trim(),
-          note: note.trim() || `Profil ID: ${telegramCode}`,
-          receiptImageDataUrl: receiptDataUrl || undefined,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
+      const res = await fetchWithTimeout(
+        '/api/subscriptions/submit-receipt',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            plan: activePlan.id,
+            fullName: trimmedName,
+            telegramId: /^\d{5,20}$/.test(numericId) && !contact.trim().startsWith('+') ? numericId : '',
+            username: tgUsername,
+            contact: contact.trim(),
+            note: note.trim() || `Profil ID: ${telegramCode}`,
+            receiptImageDataUrl: receiptDataUrl || undefined,
+          }),
+        },
+        20_000,
+      );
+      const data = await readJsonSafe<{
+        error?: string;
+        referenceId?: string;
+        days?: number;
+        amountUzs?: number;
+      }>(res);
       if (!res.ok) {
         setErrorMsg(data?.error || 'Chekni yuborishda xatolik yuz berdi.');
         return;
       }
       setSubmittedRef({
-        referenceId: String(data.referenceId || telegramCode),
+        referenceId: String(data?.referenceId || telegramCode),
         planLabel: `${activePlan.label} (${activePlan.shortLabel})`,
-        days: Number(data.days || activePlan.days),
-        amountUzs: Number(data.amountUzs || activePlan.priceUzs),
+        days: Number(data?.days || activePlan.days),
+        amountUzs: Number(data?.amountUzs || activePlan.priceUzs),
       });
-    } catch {
-      setErrorMsg('Server bilan bog‘lanishda xatolik. Iltimos, birozdan keyin qayta urinib ko‘ring.');
+    } catch (err) {
+      setErrorMsg(
+        isFetchTimeoutError(err)
+          ? err.message
+          : 'Server bilan bog‘lanishda xatolik. Iltimos, birozdan keyin qayta urinib ko‘ring.',
+      );
     } finally {
       setSubmitting(false);
     }

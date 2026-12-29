@@ -1,8 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2, Square, Volume2 } from 'lucide-react';
 
-const UNSUPPORTED_MESSAGE =
-  "Ushbu brauzerda ovozli o'qish cheklangan, iltimos Chrome brauzerida oching";
+const TTS_ERROR_MESSAGE = "Ovozli yordamni yuklab bo'lmadi, matnni o'qib chiqing";
+const TTS_FETCH_TIMEOUT_MS = 30_000;
+const AUDIO_CACHE_MAX_ITEMS = 40;
+
+// Shared in-memory cache across mounts so re-tapping the same hint never re-fetches.
+const audioUrlCache = new Map<string, string>();
+let activeGlobalStop: (() => void) | null = null;
+
+function getCachedAudioUrl(key: string): string | null {
+  const hit = audioUrlCache.get(key);
+  if (!hit) return null;
+  audioUrlCache.delete(key);
+  audioUrlCache.set(key, hit);
+  return hit;
+}
+
+function setCachedAudioUrl(key: string, url: string): void {
+  const existing = audioUrlCache.get(key);
+  if (existing && existing !== url) {
+    URL.revokeObjectURL(existing);
+    audioUrlCache.delete(key);
+  } else if (audioUrlCache.size >= AUDIO_CACHE_MAX_ITEMS) {
+    const oldest = audioUrlCache.entries().next().value as [string, string] | undefined;
+    if (oldest) {
+      URL.revokeObjectURL(oldest[1]);
+      audioUrlCache.delete(oldest[0]);
+    }
+  }
+  audioUrlCache.set(key, url);
+}
 
 interface AudioHintButtonProps {
   text: string;
@@ -11,22 +39,12 @@ interface AudioHintButtonProps {
   lang?: 'auto' | 'uz' | 'en';
 }
 
-function hasSpeechSynthesisSupport(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    'speechSynthesis' in window &&
-    typeof window.SpeechSynthesisUtterance === 'function' &&
-    typeof window.speechSynthesis?.getVoices === 'function' &&
-    typeof window.speechSynthesis?.speak === 'function'
-  );
-}
-
 function detectIsEnglishText(raw: string): boolean {
   const sample = raw.toLowerCase();
   if (/[ўқғҳа-яё]/i.test(sample)) return false;
   const uzbekMarkers = (
     sample.match(
-      /\b(va|bilan|uchun|chunki|demak|javob|savol|emas|kerak|to['’‘`]?g['’‘`]?ri|bo['’‘`]?ladi|qiling|berilgan|echim|izoh|son|necha)\b/g,
+      /\b(va|bilan|uchun|chunki|demak|javob|savol|emas|kerak|to['’‘`]?g['’‘`]?ri|bo['’‘`]?ladi|qiling|berilgan|echim|izoh|son|necha|qadam|olma|daftar|qoidasi)\b/g,
     ) || []
   ).length;
   const englishMarkers = (
@@ -41,57 +59,14 @@ function detectIsEnglishText(raw: string): boolean {
   return !hasUzbekApostrophe && uzbekMarkers === 0 && latinLetters >= 12;
 }
 
-function pickBestVoice(
-  voices: SpeechSynthesisVoice[],
-  isEnglish: boolean,
-): SpeechSynthesisVoice | null {
-  if (voices.length === 0) return null;
-  if (isEnglish) {
-    return (
-      voices.find((v) => v.lang.toLowerCase() === 'en-us') ||
-      voices.find((v) => v.lang.toLowerCase() === 'en-gb') ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('en-us')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('en-gb')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
-      null
-    );
+function decodeBase64ToBlobUrl(audioBase64: string, mimeType: string): string {
+  const binStr = atob(audioBase64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i += 1) {
+    bytes[i] = binStr.charCodeAt(i);
   }
-  return (
-    voices.find((v) => v.lang.toLowerCase().startsWith('uz')) ||
-    voices.find((v) => v.lang.toLowerCase().startsWith('tr')) ||
-    voices.find((v) => v.lang.toLowerCase().startsWith('ru')) ||
-    voices.find((v) => v.default) ||
-    voices[0] ||
-    null
-  );
-}
-
-function waitForVoices(timeoutMs = 500): Promise<SpeechSynthesisVoice[]> {
-  if (!hasSpeechSynthesisSupport()) return Promise.resolve([]);
-  const immediate = window.speechSynthesis.getVoices();
-  if (immediate.length > 0) return Promise.resolve(immediate);
-
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
-      window.clearTimeout(timer);
-      try {
-        resolve(window.speechSynthesis.getVoices() || []);
-      } catch {
-        resolve([]);
-      }
-    };
-    const onVoicesChanged = () => finish();
-    const timer = window.setTimeout(finish, timeoutMs);
-    try {
-      window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
-    } catch {
-      finish();
-    }
-  });
+  const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+  return URL.createObjectURL(blob);
 }
 
 export function AudioHintButton({
@@ -103,25 +78,22 @@ export function AudioHintButton({
   const [loading, setLoading] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState('');
-  const [voicesLoaded, setVoicesLoaded] = useState<boolean>(() => {
-    if (!hasSpeechSynthesisSupport()) return false;
-    try {
-      return window.speechSynthesis.getVoices().length > 0;
-    } catch {
-      return false;
-    }
-  });
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const cachedUrlRef = useRef<{ text: string; url: string } | null>(null);
-  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const activeRunIdRef = useRef(0);
 
   const stopAudio = useCallback(() => {
     activeRunIdRef.current += 1;
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
     if (audioRef.current) {
       try {
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
       } catch {
@@ -129,14 +101,6 @@ export function AudioHintButton({
       }
       audioRef.current = null;
     }
-    if (hasSpeechSynthesisSupport()) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore cancel errors on restricted WebViews
-      }
-    }
-    utteranceRef.current = null;
     if (mountedRef.current) {
       setPlaying(false);
       setLoading(false);
@@ -145,110 +109,57 @@ export function AudioHintButton({
 
   useEffect(() => {
     mountedRef.current = true;
-    if (!hasSpeechSynthesisSupport()) {
-      return () => {
-        mountedRef.current = false;
-      };
-    }
-
-    const syncVoices = () => {
-      try {
-        const list = window.speechSynthesis.getVoices();
-        if (mountedRef.current && list.length > 0) {
-          setVoicesLoaded(true);
-        }
-      } catch {
-        // ignore getVoices errors
-      }
-    };
-
-    syncVoices();
-    try {
-      window.speechSynthesis.addEventListener('voiceschanged', syncVoices);
-    } catch {
-      // Older Android WebView fallback
-    }
-
     return () => {
       mountedRef.current = false;
-      try {
-        window.speechSynthesis.removeEventListener('voiceschanged', syncVoices);
-      } catch {
-        // ignore cleanup errors
+      if (activeGlobalStop === stopAudio) {
+        activeGlobalStop = null;
       }
       stopAudio();
-      if (cachedUrlRef.current) {
-        URL.revokeObjectURL(cachedUrlRef.current.url);
-        cachedUrlRef.current = null;
-      }
     };
   }, [stopAudio]);
 
-  // Stop previous playback if the text changes (e.g., moving to next question)
+  // Stop previous playback when text changes (e.g., moving to the next question)
   useEffect(() => {
     stopAudio();
     setError('');
   }, [text, stopAudio]);
 
-  const tryServerTtsFallback = async (runId: number): Promise<boolean> => {
-    try {
-      if (cachedUrlRef.current && cachedUrlRef.current.text === text) {
-        const audio = new Audio(cachedUrlRef.current.url);
-        audioRef.current = audio;
-        audio.onended = () => {
-          if (activeRunIdRef.current === runId && mountedRef.current) setPlaying(false);
-        };
-        audio.onerror = () => {
-          if (activeRunIdRef.current === runId && mountedRef.current) {
-            setPlaying(false);
-            setError(UNSUPPORTED_MESSAGE);
-          }
-        };
-        if (activeRunIdRef.current !== runId) return true;
-        setPlaying(true);
-        await audio.play();
-        return true;
-      }
-
-      const res = await fetch('/api/ai/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text.slice(0, 680) }),
-      });
-      if (!res.ok) return false;
-      const data = await res.json();
-      if (!data?.audioBase64 || activeRunIdRef.current !== runId) return false;
-
-      const binStr = atob(data.audioBase64);
-      const bytes = new Uint8Array(binStr.length);
-      for (let i = 0; i < binStr.length; i += 1) {
-        bytes[i] = binStr.charCodeAt(i);
-      }
-      const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
-      const url = URL.createObjectURL(blob);
-      if (cachedUrlRef.current) {
-        URL.revokeObjectURL(cachedUrlRef.current.url);
-      }
-      cachedUrlRef.current = { text, url };
-
+  const playFromUrl = useCallback(
+    async (url: string, runId: number): Promise<boolean> => {
       const audio = new Audio(url);
       audioRef.current = audio;
+
       audio.onended = () => {
-        if (activeRunIdRef.current === runId && mountedRef.current) setPlaying(false);
-      };
-      audio.onerror = () => {
         if (activeRunIdRef.current === runId && mountedRef.current) {
+          audioRef.current = null;
           setPlaying(false);
-          setError(UNSUPPORTED_MESSAGE);
+          setLoading(false);
+          if (activeGlobalStop === stopAudio) {
+            activeGlobalStop = null;
+          }
         }
       };
+
+      audio.onerror = () => {
+        if (activeRunIdRef.current === runId && mountedRef.current) {
+          audioRef.current = null;
+          setPlaying(false);
+          setLoading(false);
+          setError(TTS_ERROR_MESSAGE);
+          if (activeGlobalStop === stopAudio) {
+            activeGlobalStop = null;
+          }
+        }
+      };
+
+      if (activeRunIdRef.current !== runId || !mountedRef.current) return false;
+      setLoading(false);
       setPlaying(true);
       await audio.play();
       return true;
-    } catch {
-      return false;
-    }
-  };
+    },
+    [stopAudio],
+  );
 
   const handleToggle = async () => {
     const cleanText = text.trim();
@@ -256,83 +167,85 @@ export function AudioHintButton({
 
     if (playing || loading) {
       stopAudio();
+      if (activeGlobalStop === stopAudio) {
+        activeGlobalStop = null;
+      }
       return;
     }
 
+    // Pause any other audio hint button currently playing
+    if (activeGlobalStop && activeGlobalStop !== stopAudio) {
+      activeGlobalStop();
+    }
+    activeGlobalStop = stopAudio;
+
     setError('');
     const runId = ++activeRunIdRef.current;
-    const isEnglish = lang === 'en' ? true : lang === 'uz' ? false : detectIsEnglishText(cleanText);
+    const effectiveLang: 'uz' | 'en' =
+      lang === 'en' ? 'en' : lang === 'uz' ? 'uz' : detectIsEnglishText(cleanText) ? 'en' : 'uz';
+    const cacheKey = `${effectiveLang}:${cleanText}`;
 
-    // 1. Prefer Web Speech API (works offline, fast, zero API cost, tunable rate)
-    if (hasSpeechSynthesisSupport()) {
-      setLoading(true);
-      const voices = voicesLoaded
-        ? window.speechSynthesis.getVoices()
-        : await waitForVoices(550);
-
-      if (activeRunIdRef.current !== runId || !mountedRef.current) return;
-
-      if (voices.length > 0) {
-        setVoicesLoaded(true);
-        try {
-          window.speechSynthesis.cancel();
-          const utterance = new window.SpeechSynthesisUtterance(cleanText.slice(0, 750));
-          const chosenVoice = pickBestVoice(voices, isEnglish);
-          if (chosenVoice) {
-            utterance.voice = chosenVoice;
-          }
-          utterance.lang = isEnglish
-            ? chosenVoice?.lang?.toLowerCase().startsWith('en-gb')
-              ? 'en-GB'
-              : 'en-US'
-            : chosenVoice?.lang || 'uz-UZ';
-          // Slightly slower and clearer for 3rd–4th grade students learning English
-          utterance.rate = isEnglish ? 0.85 : 0.92;
-          utterance.pitch = 1.0;
-
-          utterance.onstart = () => {
-            if (activeRunIdRef.current === runId && mountedRef.current) {
-              setLoading(false);
-              setPlaying(true);
-            }
-          };
-          utterance.onend = () => {
-            if (activeRunIdRef.current === runId && mountedRef.current) {
-              utteranceRef.current = null;
-              setPlaying(false);
-              setLoading(false);
-            }
-          };
-          utterance.onerror = () => {
-            if (activeRunIdRef.current === runId && mountedRef.current) {
-              utteranceRef.current = null;
-              setPlaying(false);
-              setLoading(false);
-              setError(UNSUPPORTED_MESSAGE);
-            }
-          };
-
-          utteranceRef.current = utterance;
-          setLoading(false);
-          setPlaying(true);
-          window.speechSynthesis.speak(utterance);
-          return;
-        } catch {
-          utteranceRef.current = null;
-          setPlaying(false);
-        }
+    // 1. Replay instantly from memory cache without calling the backend
+    const cachedUrl = getCachedAudioUrl(cacheKey);
+    if (cachedUrl) {
+      try {
+        await playFromUrl(cachedUrl, runId);
+        return;
+      } catch {
+        // Evict stale/broken object URL and re-fetch
+        audioUrlCache.delete(cacheKey);
+        URL.revokeObjectURL(cachedUrl);
       }
     }
 
-    // 2. Try server-side TTS if browser voices are unavailable (e.g., restricted WebView)
+    // 2. Request natural AI Uzbek/English speech from backend
     setLoading(true);
-    const playedFromServer = await tryServerTtsFallback(runId);
-    if (activeRunIdRef.current !== runId || !mountedRef.current) return;
-    setLoading(false);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeoutTimer = window.setTimeout(() => controller.abort(), TTS_FETCH_TIMEOUT_MS);
 
-    if (!playedFromServer) {
+    try {
+      const res = await fetch('/api/uzbek-tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: cleanText,
+          lang: effectiveLang,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`TTS HTTP ${res.status}`);
+      }
+
+      const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+      if (!data?.audioBase64) {
+        throw new Error('TTS empty audio');
+      }
+
+      if (activeRunIdRef.current !== runId || !mountedRef.current) return;
+
+      const url = decodeBase64ToBlobUrl(data.audioBase64, data.mimeType || 'audio/wav');
+      setCachedAudioUrl(cacheKey, url);
+
+      await playFromUrl(url, runId);
+    } catch (err) {
+      if (activeRunIdRef.current !== runId || !mountedRef.current) return;
+      const isUserCancelled = err instanceof DOMException && err.name === 'AbortError' && !abortRef.current;
+      setLoading(false);
       setPlaying(false);
-      setError(UNSUPPORTED_MESSAGE);
+      if (!isUserCancelled) {
+        setError(TTS_ERROR_MESSAGE);
+      }
+      if (activeGlobalStop === stopAudio) {
+        activeGlobalStop = null;
+      }
+    } finally {
+      window.clearTimeout(timeoutTimer);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
     }
   };
 
@@ -343,7 +256,7 @@ export function AudioHintButton({
         onClick={() => void handleToggle()}
         disabled={!text.trim()}
         aria-pressed={playing}
-        aria-label={playing ? "Ovozli o'qishni to'xtatish" : label}
+        aria-label={playing || loading ? "Ovozli yordamni to'xtatish" : label}
         className={`inline-flex items-center gap-2 rounded-xl border font-semibold transition-all cursor-pointer disabled:opacity-50 ${
           playing
             ? 'bg-[#10203A] border-[#10203A] text-white shadow-sm'
@@ -365,7 +278,7 @@ export function AudioHintButton({
           <Volume2 className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
         )}
         <span className="whitespace-nowrap">
-          {loading ? 'Yuklanmoqda...' : playing ? "O'qilmoqda..." : label}
+          {loading ? 'Ovoz tayyorlanmoqda...' : playing ? "To'xtatish" : label}
         </span>
       </button>
 

@@ -4,6 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createApiApp } from './server/app.js';
+import {
+  DEFAULT_SITE_URL,
+  resolveSiteOrigin,
+  rewriteSeoSiteOrigin,
+} from './shared/platformDefaults.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,8 +30,13 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
+      const distIndexPath = path.resolve(distPath, 'index.html');
+      const cachedIndexHtml = fs.existsSync(distIndexPath)
+        ? fs.readFileSync(distIndexPath, 'utf8')
+        : '';
       app.use(
         express.static(distPath, {
+          index: false,
           maxAge: '7d',
           setHeaders: (res, filePath) => {
             if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
@@ -37,7 +47,13 @@ async function startServer() {
       );
       app.get('*', (_req, res) => {
         res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(path.resolve(distPath, 'index.html'));
+        if (!cachedIndexHtml) {
+          res.sendFile(distIndexPath);
+          return;
+        }
+        const runtimeOrigin =
+          resolveSiteOrigin(process.env.VITE_SITE_URL || process.env.APP_URL) || DEFAULT_SITE_URL;
+        res.type('html').send(rewriteSeoSiteOrigin(cachedIndexHtml, runtimeOrigin));
       });
     }
   }

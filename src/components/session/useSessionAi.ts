@@ -1,7 +1,12 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { pickSeedFallbackClones, validateAiCloneQuestions } from '../../lib/dynamicGenerator.ts';
 import type { CloneQuestion, Question } from '../../types.ts';
-import { buildFallbackHint } from './sessionHelpers.ts';
+import { fetchWithTimeout, isFetchTimeoutError, readJsonSafe } from '../../lib/http.ts';
+
+const HINT_FETCH_TIMEOUT_MS = 15_000;
+const EXPLAIN_FETCH_TIMEOUT_MS = 28_000;
+const CLONE_BATCH_FETCH_TIMEOUT_MS = 38_000;
+const HINT_ERROR_MESSAGE = "Ustoz yordamini yuklab bo'lmadi. Iltimos, qayta urinib ko'ring";
 
 interface UseSessionAiParams {
   currentQuestion: Question | null;
@@ -20,24 +25,62 @@ export function useSessionAi({
   const [hintText, setHintText] = useState('');
   const [hintLoading, setHintLoading] = useState(false);
   const [hintError, setHintError] = useState('');
+  const hintAbortRef = useRef<AbortController | null>(null);
+  const hintRunIdRef = useRef(0);
 
   const [aiExplainText, setAiExplainText] = useState('');
   const [aiExplainLoading, setAiExplainLoading] = useState(false);
   const [aiExplainError, setAiExplainError] = useState('');
+  const explainAbortRef = useRef<AbortController | null>(null);
+  const explainRunIdRef = useRef(0);
 
   const [twins, setTwins] = useState<CloneQuestion[]>([]);
   const [twinsLoading, setTwinsLoading] = useState(false);
   const [twinsError, setTwinsError] = useState('');
   const [twinSelections, setTwinSelections] = useState<Record<number, number>>({});
+  const twinsAbortRef = useRef<AbortController | null>(null);
+  const twinsRunIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      hintRunIdRef.current += 1;
+      explainRunIdRef.current += 1;
+      twinsRunIdRef.current += 1;
+      hintAbortRef.current?.abort();
+      explainAbortRef.current?.abort();
+      twinsAbortRef.current?.abort();
+      hintAbortRef.current = null;
+      explainAbortRef.current = null;
+      twinsAbortRef.current = null;
+    };
+  }, []);
 
   const resetAiState = useCallback((includeTwins = true) => {
+    hintRunIdRef.current += 1;
+    if (hintAbortRef.current) {
+      hintAbortRef.current.abort();
+      hintAbortRef.current = null;
+    }
+    explainRunIdRef.current += 1;
+    if (explainAbortRef.current) {
+      explainAbortRef.current.abort();
+      explainAbortRef.current = null;
+    }
     setHintStep(0);
     setHintText('');
+    setHintLoading(false);
     setHintError('');
     setAiExplainText('');
+    setAiExplainLoading(false);
     setAiExplainError('');
     if (includeTwins) {
+      twinsRunIdRef.current += 1;
+      if (twinsAbortRef.current) {
+        twinsAbortRef.current.abort();
+        twinsAbortRef.current = null;
+      }
       setTwins([]);
+      setTwinsLoading(false);
       setTwinsError('');
       setTwinSelections({});
     }
@@ -54,6 +97,20 @@ export function useSessionAi({
       return;
     }
 
+    if (hintAbortRef.current) {
+      hintAbortRef.current.abort();
+      hintAbortRef.current = null;
+    }
+
+    const controller = new AbortController();
+    hintAbortRef.current = controller;
+    const runId = ++hintRunIdRef.current;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, HINT_FETCH_TIMEOUT_MS);
+
     setHintLoading(true);
     try {
       const res = await fetch('/api/ai/hint', {
@@ -67,74 +124,135 @@ export function useSessionAi({
           correctIndex: currentQuestion.correctIndex,
           hintStep: nextStep,
         }),
+        signal: controller.signal,
       });
-      const data = await res.json();
+
+      const rawText = await res.text();
+      let data: { hint?: string; error?: string } | null = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as { hint?: string; error?: string };
+        } catch (parseErr) {
+          console.error('Hint API non-JSON response:', res.status, parseErr, rawText.slice(0, 200));
+        }
+      }
+
+      if (hintRunIdRef.current !== runId) return;
+
       if (!res.ok || !data?.hint) {
-        setHintText(buildFallbackHint(currentQuestion, nextStep));
-        setHintStep(nextStep);
+        console.error('Hint API failed:', res.status, data?.error || rawText.slice(0, 200));
+        setHintError(HINT_ERROR_MESSAGE);
         return;
       }
+
       setHintText(data.hint);
       setHintStep(nextStep);
-    } catch {
-      setHintText(buildFallbackHint(currentQuestion, nextStep));
-      setHintStep(nextStep);
+    } catch (err) {
+      if (hintRunIdRef.current !== runId) return;
+      if (timedOut) {
+        console.error(`Hint request timed out after ${HINT_FETCH_TIMEOUT_MS}ms`);
+      } else {
+        console.error('Hint request error:', err);
+      }
+      setHintError(HINT_ERROR_MESSAGE);
     } finally {
-      setHintLoading(false);
+      window.clearTimeout(timeoutId);
+      if (hintAbortRef.current === controller) {
+        hintAbortRef.current = null;
+      }
+      if (hintRunIdRef.current === runId) {
+        setHintLoading(false);
+      }
     }
   }, [currentQuestion, hintLoading, submitted, hintStep]);
 
   const handleAskAiExplain = useCallback(async () => {
     if (!currentQuestion || aiExplainLoading) return;
+    if (explainAbortRef.current) {
+      explainAbortRef.current.abort();
+      explainAbortRef.current = null;
+    }
+    const controller = new AbortController();
+    explainAbortRef.current = controller;
+    const runId = ++explainRunIdRef.current;
+
     setAiExplainLoading(true);
     setAiExplainError('');
     try {
-      const res = await fetch('/api/ai/explain', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: currentQuestion.prompt,
-          selectedOption:
-            selectedOption !== null ? currentQuestion.options[selectedOption] : '',
-          correctOption: currentQuestion.options[currentQuestion.correctIndex],
-          subject: currentQuestion.subject,
-          topic: currentQuestion.topic,
-          grade: currentQuestion.grade,
-          explanation: currentQuestion.explanation,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setAiExplainError(data?.error || 'Tushuntirish olib bo‘lmadi.');
+      const res = await fetchWithTimeout(
+        '/api/ai/explain',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: currentQuestion.prompt,
+            selectedOption:
+              selectedOption !== null ? currentQuestion.options[selectedOption] : '',
+            correctOption: currentQuestion.options[currentQuestion.correctIndex],
+            subject: currentQuestion.subject,
+            topic: currentQuestion.topic,
+            grade: currentQuestion.grade,
+            explanation: currentQuestion.explanation,
+          }),
+          signal: controller.signal,
+        },
+        EXPLAIN_FETCH_TIMEOUT_MS,
+      );
+      const data = await readJsonSafe<{ explanation?: string; error?: string }>(res);
+      if (explainRunIdRef.current !== runId) return;
+      if (!res.ok || !data?.explanation) {
+        setAiExplainError(data?.error || 'Tushuntirish olib bo‘lmadi. Qayta urinib ko‘ring.');
         return;
       }
       setAiExplainText(data.explanation);
       void onAiUsed();
-    } catch {
-      setAiExplainError('Tarmoq xatoligi. Internet aloqasini tekshiring.');
+    } catch (err) {
+      if (explainRunIdRef.current !== runId) return;
+      setAiExplainError(
+        isFetchTimeoutError(err) ? err.message : 'Tarmoq xatoligi. Internet aloqasini tekshiring.',
+      );
     } finally {
-      setAiExplainLoading(false);
+      if (explainAbortRef.current === controller) {
+        explainAbortRef.current = null;
+      }
+      if (explainRunIdRef.current === runId) {
+        setAiExplainLoading(false);
+      }
     }
   }, [currentQuestion, aiExplainLoading, selectedOption, onAiUsed]);
 
   const handleGenerateTwins = useCallback(async () => {
     if (!currentQuestion || twinsLoading) return;
+    if (twinsAbortRef.current) {
+      twinsAbortRef.current.abort();
+      twinsAbortRef.current = null;
+    }
+    const controller = new AbortController();
+    twinsAbortRef.current = controller;
+    const runId = ++twinsRunIdRef.current;
+
     setTwinsLoading(true);
     setTwinsError('');
     setTwins([]);
     setTwinSelections({});
     try {
-      const res = await fetch('/api/ai/clone-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: currentQuestion.prompt,
-          subject: currentQuestion.subject,
-          topic: currentQuestion.topic,
-          difficulty: currentQuestion.difficulty,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        '/api/ai/clone-batch',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: currentQuestion.prompt,
+            subject: currentQuestion.subject,
+            topic: currentQuestion.topic,
+            difficulty: currentQuestion.difficulty,
+          }),
+          signal: controller.signal,
+        },
+        CLONE_BATCH_FETCH_TIMEOUT_MS,
+      );
       const rawText = await res.text();
+      if (twinsRunIdRef.current !== runId) return;
       const validated = res.ok ? validateAiCloneQuestions(rawText) : [];
       if (validated.length > 0) {
         setTwins(validated);
@@ -147,25 +265,35 @@ export function useSessionAi({
         currentQuestion.prompt,
         3,
       );
+      if (twinsRunIdRef.current !== runId) return;
       if (fallback.length > 0) {
         setTwins(fallback);
       } else {
         setTwinsError('Namuna masalalar hozircha tayyor emas. Qaytadan urinib ko‘ring.');
       }
-    } catch {
+    } catch (err) {
+      if (twinsRunIdRef.current !== runId) return;
       const fallback = await pickSeedFallbackClones(
         currentQuestion.subject,
         currentQuestion.topic,
         currentQuestion.prompt,
         3,
       );
+      if (twinsRunIdRef.current !== runId) return;
       if (fallback.length > 0) {
         setTwins(fallback);
       } else {
-        setTwinsError('Tarmoq xatoligi. Internet aloqasini tekshiring.');
+        setTwinsError(
+          isFetchTimeoutError(err) ? err.message : 'Tarmoq xatoligi. Internet aloqasini tekshiring.',
+        );
       }
     } finally {
-      setTwinsLoading(false);
+      if (twinsAbortRef.current === controller) {
+        twinsAbortRef.current = null;
+      }
+      if (twinsRunIdRef.current === runId) {
+        setTwinsLoading(false);
+      }
     }
   }, [currentQuestion, twinsLoading]);
 

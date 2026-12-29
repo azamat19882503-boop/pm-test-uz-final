@@ -3,6 +3,7 @@ import { Bell, Check, Copy, Download, Image as ImageIcon, Search, Send, Shuffle 
 import type { Question, Subject } from '../../../types';
 import type { BotDisplayConfig } from '../types';
 import { drawWrappedText, LETTERS, SUBJECT_LABELS } from './telegramHelpers.ts';
+import { PLATFORM_CONFIG } from '../../../lib/platformConfig.ts';
 
 interface TelegramChannelComposerProps {
   questions: Question[];
@@ -22,7 +23,7 @@ export function TelegramChannelComposer({
   onSendLegacyReminder,
 }: TelegramChannelComposerProps) {
   const [channelTarget, setChannelTarget] = useState(
-    botConfig.channelUsername || botConfig.channelId || '@PM_Mentis_uz',
+    botConfig.channelUsername || botConfig.channelId || PLATFORM_CONFIG.channelUsername,
   );
   const [sendMode, setSendMode] = useState<'quiz' | 'post'>('quiz');
   const [subjectFilter, setSubjectFilter] = useState<'all' | Subject>('all');
@@ -30,7 +31,7 @@ export function TelegramChannelComposer({
   const [selectedQId, setSelectedQId] = useState<string>(initialQuestionId || questions[0]?.id || '');
   const [postText, setPostText] = useState(
     'Hurmatli ota-onalar va o‘quvchilar! Bugungi Prezident maktabi mashq savollari platformada yangilandi.\n\nObuna faqat Telegram bot orqali: ' +
-      (botConfig.subBotUsername || '@PM_Test_uz_bot'),
+      (botConfig.subBotUsername || PLATFORM_CONFIG.subBotUsername),
   );
   const [copiedKey, setCopiedKey] = useState('');
   const [cardPreviewUrl, setCardPreviewUrl] = useState('');
@@ -150,8 +151,8 @@ export function TelegramChannelComposer({
 
     ctx.fillStyle = '#64748B';
     ctx.font = '600 21px system-ui, sans-serif';
-    ctx.fillText(`Kanal: ${botConfig.channelUsername || '@PM_Mentis_uz'}`, 112, 956);
-    ctx.fillText(`Obuna bot: ${botConfig.subBotUsername || '@PM_Test_uz_bot'}`, 560, 956);
+    ctx.fillText(`Kanal: ${botConfig.channelUsername || PLATFORM_CONFIG.channelUsername}`, 112, 956);
+    ctx.fillText(`Obuna bot: ${botConfig.subBotUsername || PLATFORM_CONFIG.subBotUsername}`, 560, 956);
 
     const dataUrl = canvas.toDataURL('image/png');
     setCardPreviewUrl(dataUrl);

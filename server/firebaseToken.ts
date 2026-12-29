@@ -13,7 +13,9 @@ interface CachedCerts {
 let cachedCerts: CachedCerts | null = null;
 let cachedProjectId: string | null = null;
 
-function getFirebaseProjectId(): string {
+let cachedDatabaseId: string | null = null;
+
+export function getFirebaseProjectId(): string {
   if (cachedProjectId !== null) return cachedProjectId;
   const fromEnv = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
   if (fromEnv) {
@@ -29,6 +31,27 @@ function getFirebaseProjectId(): string {
     cachedProjectId = '';
   }
   return cachedProjectId;
+}
+
+export function getFirebaseDatabaseId(): string {
+  if (cachedDatabaseId !== null) return cachedDatabaseId;
+  const fromEnv = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || '').trim();
+  if (fromEnv) {
+    cachedDatabaseId = fromEnv;
+    return cachedDatabaseId;
+  }
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const raw = fs.readFileSync(configPath, 'utf8');
+    const parsed = JSON.parse(raw) as { firestoreDatabaseId?: unknown };
+    cachedDatabaseId =
+      typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
+        ? parsed.firestoreDatabaseId.trim()
+        : '(default)';
+  } catch {
+    cachedDatabaseId = '(default)';
+  }
+  return cachedDatabaseId;
 }
 
 async function fetchGooglePublicCerts(): Promise<Record<string, string>> {

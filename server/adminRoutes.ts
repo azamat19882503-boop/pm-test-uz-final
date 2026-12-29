@@ -28,6 +28,12 @@ import {
   rejectPendingSubscription,
 } from './telegramBot.js';
 import { enableChatWebAppMenuButton, resolveWebAppUrl } from './telegram/subscriptions.js';
+import {
+  getDefaultBotUsername,
+  getDefaultChannelUsername,
+  getDefaultSubBotUsername,
+} from './platformConfig.js';
+import { requireAdminAuth } from './adminAuth.js';
 
 export function registerAdminRoutes(app: Express): void {
   app.use(
@@ -41,6 +47,10 @@ export function registerAdminRoutes(app: Express): void {
       60_000,
       'Juda ko‘p chek yuborildi. Iltimos, 1 daqiqadan keyin qayta urinib ko‘ring.',
     ),
+  );
+  app.use(
+    '/api/admin/exam-attempt',
+    createRateLimiter(20, 60_000, 'Juda ko‘p natija yuborildi. Iltimos, birozdan keyin qayta urinib ko‘ring.'),
   );
 
   // Anonymous traffic & visitor action tracker
@@ -126,7 +136,7 @@ export function registerAdminRoutes(app: Express): void {
   });
 
   // Admin overview snapshot (traffic, activity, exam attempts, drafts, subscribers, bot status)
-  app.get('/api/admin/overview', (req: Request, res: Response) => {
+  app.get('/api/admin/overview', requireAdminAuth, (req: Request, res: Response) => {
     const rawRange = String(req.query.range || 'all');
     const range: 'today' | '7d' | 'all' =
       rawRange === 'today' || rawRange === '7d' ? rawRange : 'all';
@@ -180,7 +190,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, attempt: record });
   });
 
-  app.delete('/api/admin/exam-attempt/:id', (req: Request, res: Response) => {
+  app.delete('/api/admin/exam-attempt/:id', requireAdminAuth, (req: Request, res: Response) => {
     const id = sanitizeString(req.params.id, 64);
     if (!isValidSafeId(id)) {
       return res.status(400).json({ error: 'ID noto‘g‘ri.' });
@@ -198,9 +208,9 @@ export function registerAdminRoutes(app: Express): void {
   app.get('/api/subscriptions/config', (_req: Request, res: Response) => {
     const state = loadAdminState();
     return res.json({
-      subBotUsername: state.botConfig.subBotUsername || '@PM_Test_uz_bot',
-      botUsername: state.botConfig.botUsername || '@PM_Mentis_bot',
-      channelUsername: state.botConfig.channelUsername || '@PM_Mentis_uz',
+      subBotUsername: state.botConfig.subBotUsername || getDefaultSubBotUsername(),
+      botUsername: state.botConfig.botUsername || getDefaultBotUsername(),
+      channelUsername: state.botConfig.channelUsername || getDefaultChannelUsername(),
       cardNumber: getPaymentCardNumber(state),
       cardHolder: getPaymentCardHolder(state),
       discountCode: state.botConfig.discountCode || '',
@@ -318,7 +328,7 @@ export function registerAdminRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/admin/subscribers/activate', async (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/activate', requireAdminAuth, async (req: Request, res: Response) => {
     const telegramId = sanitizeString(req.body?.telegramId, 24).replace(/[^\d]/g, '');
     if (!/^\d{5,20}$/.test(telegramId)) {
       return res.status(400).json({ error: 'Telegram ID 5–20 xonali raqam bo‘lishi kerak.' });
@@ -400,7 +410,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: record });
   });
 
-  app.post('/api/admin/subscribers/:tgId/extend', (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/extend', requireAdminAuth, (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const days = Math.max(1, Math.min(365, Math.floor(Number(req.body?.days) || 30)));
     const state = loadAdminState();
@@ -415,7 +425,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: sub });
   });
 
-  app.post('/api/admin/subscribers/:tgId/code', (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/code', requireAdminAuth, (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const state = loadAdminState();
     const sub = state.subscribers[tgId];
@@ -426,7 +436,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: sub });
   });
 
-  app.post('/api/admin/subscribers/:tgId/toggle-block', (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/toggle-block', requireAdminAuth, (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const state = loadAdminState();
     const sub = state.subscribers[tgId];
@@ -437,7 +447,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: sub });
   });
 
-  app.post('/api/admin/subscribers/:tgId/disconnect', (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/disconnect', requireAdminAuth, (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const state = loadAdminState();
     const sub = state.subscribers[tgId];
@@ -448,7 +458,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: sub });
   });
 
-  app.post('/api/admin/subscribers/:tgId/reject', (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/reject', requireAdminAuth, (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const state = loadAdminState();
     const sub = state.subscribers[tgId];
@@ -465,7 +475,7 @@ export function registerAdminRoutes(app: Express): void {
   });
 
   // Telegram-linked site subscription approval requests (1-click in Admin Panel)
-  app.post('/api/admin/approvals/:userId/approve', async (req: Request, res: Response) => {
+  app.post('/api/admin/approvals/:userId/approve', requireAdminAuth, async (req: Request, res: Response) => {
     const userId = sanitizeString(req.params.userId, 128);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId)) {
       return res.status(400).json({ error: 'userId noto‘g‘ri.' });
@@ -482,7 +492,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, approval: updated });
   });
 
-  app.post('/api/admin/approvals/:userId/reject', async (req: Request, res: Response) => {
+  app.post('/api/admin/approvals/:userId/reject', requireAdminAuth, async (req: Request, res: Response) => {
     const userId = sanitizeString(req.params.userId, 128);
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId)) {
       return res.status(400).json({ error: 'userId noto‘g‘ri.' });

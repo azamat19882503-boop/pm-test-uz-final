@@ -17,12 +17,13 @@ import {
   type SubPlan,
 } from '../shared.js';
 import { extractBearerToken, verifyFirebaseIdToken } from '../firebaseToken.js';
+import { getDefaultSiteUrl } from '../platformConfig.js';
 
 const SHORT_CALLBACK_KEYS = new Map<string, string>();
-export const DEFAULT_WEB_APP_URL = 'https://pm-test.uz';
+export const DEFAULT_WEB_APP_URL = getDefaultSiteUrl();
 
 export function resolveWebAppUrl(): string {
-  return DEFAULT_WEB_APP_URL;
+  return getDefaultSiteUrl();
 }
 
 export function isSubscriberActive(

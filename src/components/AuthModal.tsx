@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import type { TelegramSession } from '../lib/telegramWebApp.ts';
+import { PLATFORM_CONFIG } from '../lib/platformConfig.ts';
+import { fetchWithTimeout, isFetchTimeoutError } from '../lib/http.ts';
 
 interface AuthModalProps {
   open: boolean;
@@ -28,8 +30,8 @@ export function AuthModal({
 }: AuthModalProps) {
   const [step, setStep] = useState<'main' | 'waiting_bot' | 'code'>('main');
   const [startingBot, setStartingBot] = useState(false);
-  const [botUsername, setBotUsername] = useState('@PM_Test_uz_bot');
-  const [botUrl, setBotUrl] = useState('https://t.me/PM_Test_uz_bot');
+  const [botUsername, setBotUsername] = useState<string>(PLATFORM_CONFIG.subBotUsername);
+  const [botUrl, setBotUrl] = useState<string>(PLATFORM_CONFIG.subBotUrl);
   const [botConfigured, setBotConfigured] = useState(true);
   const [loginToken, setLoginToken] = useState('');
   const [accessCode, setAccessCode] = useState('');
@@ -67,7 +69,7 @@ export function AuthModal({
     setSubmittingCode(false);
     setGoogleLoading(false);
     setLoginToken('');
-    setBotUrl('https://t.me/PM_Test_uz_bot');
+    setBotUrl(PLATFORM_CONFIG.subBotUrl);
     titleTapCountRef.current = 0;
     try {
       setShowAdminGoogle(new URLSearchParams(window.location.search).get('admin') === 'true');
@@ -94,7 +96,11 @@ export function AuthModal({
 
     const checkStatus = async () => {
       try {
-        const res = await fetch(`/api/auth/telegram-login/status/${encodeURIComponent(loginToken)}`);
+        const res = await fetchWithTimeout(
+          `/api/auth/telegram-login/status/${encodeURIComponent(loginToken)}`,
+          {},
+          10_000,
+        );
         const rawText = await res.text();
         let data: any = null;
         try {
@@ -143,10 +149,14 @@ export function AuthModal({
     setLocalError('');
     setStartingBot(true);
     try {
-      const res = await fetch('/api/auth/telegram-login/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
+      const res = await fetchWithTimeout(
+        '/api/auth/telegram-login/start',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        },
+        15_000,
+      );
       const rawText = await res.text();
       let data: any = null;
       try {
@@ -166,18 +176,24 @@ export function AuthModal({
       setLoginToken(String(data.token));
       const rawBotName = String(data.botUsername || '').trim();
       setBotUsername(
-        rawBotName && rawBotName !== '@PM_Mentis_obuna_bot' ? rawBotName : '@PM_Test_uz_bot',
+        rawBotName && rawBotName !== PLATFORM_CONFIG.legacySubBotUsername
+          ? rawBotName
+          : PLATFORM_CONFIG.subBotUsername,
       );
       const safeUrl =
         typeof data.botUrl === 'string' && /^https:\/\/t\.me\/[A-Za-z0-9_]+(\?start=[A-Za-z0-9_-]+)?$/.test(data.botUrl)
           ? data.botUrl
-          : 'https://t.me/PM_Test_uz_bot';
+          : PLATFORM_CONFIG.subBotUrl;
       setBotUrl(safeUrl);
       setBotConfigured(Boolean(data.configured));
       setStep('waiting_bot');
     } catch (err) {
       console.error('[AuthModal] /api/auth/telegram-login/start network error:', err);
-      setLocalError('Server bilan bog‘lanishda xatolik. Birozdan keyin qayta urinib ko‘ring.');
+      setLocalError(
+        isFetchTimeoutError(err)
+          ? err.message
+          : 'Server bilan bog‘lanishda xatolik. Birozdan keyin qayta urinib ko‘ring.',
+      );
     } finally {
       setStartingBot(false);
     }
@@ -193,11 +209,15 @@ export function AuthModal({
     }
     setSubmittingCode(true);
     try {
-      const res = await fetch('/api/auth/telegram-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: normalized }),
-      });
+      const res = await fetchWithTimeout(
+        '/api/auth/telegram-code',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: normalized }),
+        },
+        15_000,
+      );
       const rawText = await res.text();
       let data: any = null;
       try {
@@ -219,7 +239,7 @@ export function AuthModal({
       window.setTimeout(() => onClose(), 500);
     } catch (err) {
       console.error('[AuthModal] /api/auth/telegram-code network error:', err);
-      setLocalError('Server bilan bog‘lanishda xatolik.');
+      setLocalError(isFetchTimeoutError(err) ? err.message : 'Server bilan bog‘lanishda xatolik.');
     } finally {
       setSubmittingCode(false);
     }
@@ -273,7 +293,7 @@ export function AuthModal({
           <div className="space-y-1">
             <p className="text-xs font-bold text-[#FCD34D] flex items-center gap-1.5">
               <LogIn className="w-3.5 h-3.5" />
-              <span>PM-Test.uz hisobiga kirish</span>
+              <span>PM-Ustoz hisobiga kirish</span>
             </p>
             <h2
               id="auth-modal-title"
@@ -430,7 +450,7 @@ export function AuthModal({
                 className="w-full h-11 px-4 rounded-2xl bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] text-[#1D4ED8] font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <KeyRound className="w-4 h-4 shrink-0" />
-                <span>PM-Test.uz brauzerda sayt orqali kirish</span>
+                <span>PM-Ustoz sayt orqali kirish</span>
               </button>
 
               {/* Hidden admin-only Google sign-in (?admin=true or 5 clicks on title) */}

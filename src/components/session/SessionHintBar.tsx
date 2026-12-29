@@ -50,7 +50,7 @@ export function SessionHintBar({
               </div>
               {hintText}
             </div>
-            <AudioHintButton text={hintText} label="Yordamni tinglash" compact />
+            <AudioHintButton text={hintText} label="Yordamni tinglash" lang="uz" compact />
           </div>
         </div>
       )}

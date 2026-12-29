@@ -37,7 +37,6 @@ export default function App() {
     refreshPublicData: questionsData.refreshPublicData,
     onAdminStudentsLoad: questionsData.loadAdminStudents,
     onAdminStudentsClear: questionsData.clearStudents,
-    onUnlockAdminNavigate: setActiveView,
   });
 
   const progress = useProgressAndSync({
@@ -199,7 +198,6 @@ export default function App() {
             }}
             isTelegramUser={Boolean(!authState.userProfile && authState.telegramSession)}
             showAdmin={authState.showAdminUi}
-            onLogoSecretClick={authState.openPinModal}
           />
         )}
 
@@ -340,15 +338,6 @@ export default function App() {
         )}
 
         <AppModals
-          pinModalOpen={authState.pinModalOpen}
-          pinInput={authState.pinInput}
-          pinError={authState.pinError}
-          onPinInputChange={(val) => {
-            authState.setPinInput(val);
-            authState.setPinError('');
-          }}
-          onPinClose={() => authState.setPinModalOpen(false)}
-          onPinSubmit={authState.handlePinSubmit}
           authModalOpen={authModalOpen}
           authError={authState.authBannerError}
           onAuthClose={() => setAuthModalOpen(false)}

@@ -12,6 +12,8 @@ import {
   syncExpiredSubscribers,
   type TelegramDraftRecord,
 } from '../shared.js';
+import { requireAdminAuth } from '../adminAuth.js';
+import { getDefaultBotUsername, getDefaultSiteUrl } from '../platformConfig.js';
 
 const INACTIVE_THRESHOLD_MS = 48 * 60 * 60 * 1000;
 const REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -56,6 +58,9 @@ export function registerTelegramAdminRoutes(app: Express): void {
     '/api/admin/telegram',
     createRateLimiter(30, 60_000, 'Telegram so‘rovlari limiti tugadi. 1 daqiqadan keyin qayta urinib ko‘ring.'),
   );
+  // Require verified administrator Firebase token for all Telegram admin routes
+  app.use('/api/admin/telegram-remind', requireAdminAuth);
+  app.use('/api/admin/telegram', requireAdminAuth);
 
   // Admin Telegram reminder broadcast via @PM_Mentis_bot
   app.post('/api/admin/telegram-remind', async (req: Request, res: Response) => {
@@ -63,8 +68,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
       const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
       if (!botToken) {
         return res.status(503).json({
-          error:
-            'TELEGRAM_BOT_TOKEN server muhitida sozlanmagan. @PM_Mentis_bot orqali avtomatik xabar yuborish uchun tokenni Environment/Secrets bo‘limiga qo‘shing.',
+          error: `TELEGRAM_BOT_TOKEN server muhitida sozlanmagan. ${getDefaultBotUsername()} orqali avtomatik xabar yuborish uchun tokenni Environment/Secrets bo‘limiga qo‘shing.`,
         });
       }
 
@@ -460,7 +464,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
       }
 
       const resolvedOrigin = resolvePublicOrigin(req);
-      const siteUrl = resolvedOrigin || 'https://pm-test.uz';
+      const siteUrl = resolvedOrigin || getDefaultSiteUrl();
       let sent = 0;
       let failed = 0;
       const errors: string[] = [];

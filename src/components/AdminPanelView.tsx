@@ -36,6 +36,9 @@ import {
   normalizeForCompare,
 } from '../lib/questionDedupe.ts';
 import { fetchAdminUids, grantAdminRoleInDb, revokeAdminRoleInDb } from '../lib/firebase.ts';
+import { adminFetch } from '../lib/adminApi.ts';
+import { isFetchTimeoutError, readJsonSafe } from '../lib/http.ts';
+import { PLATFORM_CONFIG } from '../lib/platformConfig.ts';
 import { AdminAnalyticsTab, type AdminStatsSummary } from './admin/AdminAnalyticsTab.tsx';
 import { AdminQuestionsTab } from './admin/AdminQuestionsTab.tsx';
 import { AdminLmsTab } from './admin/AdminLmsTab.tsx';
@@ -104,9 +107,9 @@ const DEFAULT_BOT_STATUS: AdminOverviewResponse['botStatus'] = {
   subBotConfigured: false,
   paymentConfigured: false,
   config: {
-    botUsername: '@PM_Mentis_bot',
-    subBotUsername: '@PM_Test_uz_bot',
-    channelUsername: '@PM_Mentis_uz',
+    botUsername: PLATFORM_CONFIG.botUsername,
+    subBotUsername: PLATFORM_CONFIG.subBotUsername,
+    channelUsername: PLATFORM_CONFIG.channelUsername,
     channelId: '',
     cardNumber: '',
     cardHolder: '',
@@ -205,13 +208,21 @@ export function AdminPanelView({
     async (range: TrafficRange = trafficRange) => {
       setOverviewLoading(true);
       try {
-        const res = await fetch(`/api/admin/overview?range=${encodeURIComponent(range)}`);
+        const res = await adminFetch(`/api/admin/overview?range=${encodeURIComponent(range)}`);
         if (res.ok) {
-          const data = (await res.json()) as AdminOverviewResponse;
-          setOverview(data);
+          const data = await readJsonSafe<AdminOverviewResponse>(res);
+          if (data) setOverview(data);
+        } else if (res.status === 401 || res.status === 403) {
+          const errData = await readJsonSafe<{ error?: string }>(res);
+          setStatusMessage(
+            errData?.error ||
+              'Server ma’lumotlarini yuklash uchun tasdiqlangan administrator sifatida Google orqali kiring.',
+          );
         }
-      } catch {
-        // Keep last loaded state silently
+      } catch (err) {
+        if (isFetchTimeoutError(err)) {
+          setStatusMessage(err.message);
+        }
       } finally {
         setOverviewLoading(false);
       }
@@ -445,33 +456,66 @@ export function AdminPanelView({
   };
 
   const handleApproveDraft = async (draft: TelegramDraftItem) => {
-    await onCreateQuestion({
-      id: `tg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      subject: draft.subject,
-      difficulty: 'orta' as Difficulty,
-      week: 1,
-      grade: '4-sinf' as GradeLevel,
-      topic: 'Telegramdan kelgan',
-      prompt: draft.prompt,
-      options: [
-        draft.options[0] || 'A',
-        draft.options[1] || 'B',
-        draft.options[2] || 'C',
-        draft.options[3] || 'D',
-      ] as [string, string, string, string],
-      correctIndex: Math.max(0, Math.min(3, draft.correctIndex)),
-      explanation: draft.explanation || 'Telegram qoralamasidan tasdiqlangan savol.',
-      isFreeTier: true,
-      status: 'published' as QuestionStatus,
-    });
-    await fetch(`/api/admin/telegram/drafts/${encodeURIComponent(draft.id)}`, { method: 'DELETE' });
-    setStatusMessage('Telegram qoralamasi savollar bazasiga qo‘shildi.');
+    try {
+      await onCreateQuestion({
+        id: `tg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        subject: draft.subject,
+        difficulty: 'orta' as Difficulty,
+        week: 1,
+        grade: '4-sinf' as GradeLevel,
+        topic: 'Telegramdan kelgan',
+        prompt: draft.prompt,
+        options: [
+          draft.options[0] || 'A',
+          draft.options[1] || 'B',
+          draft.options[2] || 'C',
+          draft.options[3] || 'D',
+        ] as [string, string, string, string],
+        correctIndex: Math.max(0, Math.min(3, draft.correctIndex)),
+        explanation: draft.explanation || 'Telegram qoralamasidan tasdiqlangan savol.',
+        isFreeTier: true,
+        status: 'published' as QuestionStatus,
+      });
+    } catch {
+      setStatusMessage('Savolni bazaga saqlashda xatolik yuz berdi. Qoralama o‘chirilmadi.');
+      return;
+    }
+    try {
+      const delRes = await adminFetch(`/api/admin/telegram/drafts/${encodeURIComponent(draft.id)}`, {
+        method: 'DELETE',
+      });
+      if (!delRes.ok) {
+        const errData = await readJsonSafe<{ error?: string }>(delRes);
+        setStatusMessage(errData?.error || 'Savol qo‘shildi, lekin qoralamani o‘chirib bo‘lmadi.');
+      } else {
+        setStatusMessage('Telegram qoralamasi savollar bazasiga qo‘shildi.');
+      }
+    } catch (err) {
+      setStatusMessage(
+        isFetchTimeoutError(err)
+          ? err.message
+          : 'Savol qo‘shildi, lekin qoralamani o‘chirishda server bilan bog‘lanib bo‘lmadi.',
+      );
+    }
     void loadOverview();
   };
 
   const handleDeleteDraft = async (id: string) => {
-    await fetch(`/api/admin/telegram/drafts/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    void loadOverview();
+    try {
+      const res = await adminFetch(`/api/admin/telegram/drafts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const errData = await readJsonSafe<{ error?: string }>(res);
+        setStatusMessage(errData?.error || 'Qoralamani o‘chirishda xatolik yuz berdi.');
+        return;
+      }
+      void loadOverview();
+    } catch (err) {
+      setStatusMessage(
+        isFetchTimeoutError(err) ? err.message : 'Server bilan bog‘lanishda xatolik yuz berdi.',
+      );
+    }
   };
 
   const botStatus = overview?.botStatus || DEFAULT_BOT_STATUS;
@@ -557,7 +601,7 @@ export function AdminPanelView({
       </div>
 
       {/* Mode Notice */}
-      {!isAdmin && !isUnlocked && (
+      {!isAdmin && (
         <div className="card-soft p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="text-sm text-slate-600">
             <strong className="text-[#10203A]">Ko‘rish rejimi:</strong>{' '}
@@ -700,8 +744,23 @@ export function AdminPanelView({
           loading={overviewLoading}
           onRefresh={() => void loadOverview()}
           onDeleteAttempt={async (id) => {
-            await fetch(`/api/admin/exam-attempt/${encodeURIComponent(id)}`, { method: 'DELETE' });
-            void loadOverview();
+            try {
+              const res = await adminFetch(`/api/admin/exam-attempt/${encodeURIComponent(id)}`, {
+                method: 'DELETE',
+              });
+              if (!res.ok) {
+                const errData = await readJsonSafe<{ error?: string }>(res);
+                setStatusMessage(errData?.error || 'Natijani o‘chirishda xatolik yuz berdi.');
+                return;
+              }
+              void loadOverview();
+            } catch (err) {
+              setStatusMessage(
+                isFetchTimeoutError(err)
+                  ? err.message
+                  : 'Server bilan bog‘lanishda xatolik yuz berdi.',
+              );
+            }
           }}
           onUpdateReportStatus={onUpdateReportStatus}
           onDeleteReport={onDeleteReport}

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CalendarDays, CheckCircle2, Circle, Loader2, Sparkles } from 'lucide-react';
 import type { IrtLevel, StudyPlanData } from '../types.ts';
+import { fetchWithTimeout, readJsonSafe } from '../lib/http.ts';
 
 const STORAGE_KEY = 'pm_ustoz_study_plan_v1';
 
@@ -34,20 +35,24 @@ export function StudyPlanWidget({
     setLoading(true);
     setError('');
     try {
-      const res = await fetch('/api/ai/study-plan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          studentName,
-          daysLeft,
-          dailyMinutes,
-          irtLevel,
-          weakTopics,
-        }),
-      });
-      const data = await res.json();
+      const res = await fetchWithTimeout(
+        '/api/ai/study-plan',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            studentName,
+            daysLeft,
+            dailyMinutes,
+            irtLevel,
+            weakTopics,
+          }),
+        },
+        32_000,
+      );
+      const data = await readJsonSafe<{ plan?: StudyPlanData; error?: string }>(res);
       if (!res.ok || !data?.plan?.days?.length) {
-        throw new Error(data?.error || 'O‘quv jadvali tuzib bo‘lmadi.');
+        throw new Error(data?.error || 'O‘quv jadvali tuzib bo‘lmadi. Qayta urinib ko‘ring.');
       }
       const saved: StudyPlanData = {
         summary: data.plan.summary,

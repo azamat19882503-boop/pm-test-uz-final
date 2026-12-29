@@ -7,6 +7,7 @@
   },
   "rewrites": [
     { "source": "/api/health", "destination": "/api/health" },
+    { "source": "/api/uzbek-tts", "destination": "/api/ai?__path=uzbek-tts" },
     { "source": "/api/ai/(.*)", "destination": "/api/ai?__path=ai/$1" },
     { "source": "/api/auth/(.*)", "destination": "/api/auth?__path=auth/$1" },
     { "source": "/api/subscriptions/status/(.*)", "destination": "/api/auth?__path=subscriptions/status/$1" },
