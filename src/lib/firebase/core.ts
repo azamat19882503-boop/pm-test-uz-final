@@ -188,10 +188,25 @@ export async function checkIsAdmin(user: User | null): Promise<boolean> {
   if (!user || !user.emailVerified) return false;
   const email = (user.email || '').trim().toLowerCase();
   if (ADMIN_EMAILS.some((adminEmail) => adminEmail.toLowerCase() === email)) return true;
-  if (!isFirebaseConfigured || !db) return false;
+  if (isFirebaseConfigured && db) {
+    try {
+      const snap = await getDoc(doc(db, 'admins', user.uid));
+      if (snap.exists()) return true;
+    } catch {
+      // continue to server-side admin verification fallback
+    }
+  }
   try {
-    const snap = await getDoc(doc(db, 'admins', user.uid));
-    return snap.exists();
+    const idToken = await user.getIdToken();
+    if (!idToken) return false;
+    const res = await fetch('/api/admin/me', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { isAdmin?: boolean } | null;
+    return Boolean(data?.isAdmin);
   } catch {
     return false;
   }

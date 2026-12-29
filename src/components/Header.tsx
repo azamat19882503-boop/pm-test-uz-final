@@ -102,7 +102,7 @@ export function Header({
         aria-hidden="true"
         className="h-[3px] w-full bg-[linear-gradient(90deg,#2563EB_0%,#0D9488_38%,#F59E0B_72%,#EA580C_100%)]"
       />
-      <div className="max-w-[1280px] mx-auto px-4 md:px-5 lg:px-8 h-16 flex items-center justify-between gap-3 lg:gap-8">
+      <div className="max-w-[1280px] mx-auto px-4 md:px-5 lg:px-6 h-16 flex items-center justify-between gap-2 lg:gap-4">
         {/* Zone 1: Single clean wordmark (5 rapid clicks trigger admin PIN dialog) */}
         <button
           type="button"
@@ -113,7 +113,7 @@ export function Header({
         </button>
 
         {/* Zone 2: Clean 3-section navigation (+ optional Admin button) */}
-        <nav className="hidden md:flex items-center gap-2 lg:gap-3" aria-label="Asosiy menyu">
+        <nav className="hidden md:flex items-center gap-1 lg:gap-2 min-w-0" aria-label="Asosiy menyu">
           {TAB_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = isTabActive(item);
@@ -123,7 +123,7 @@ export function Header({
                 type="button"
                 onClick={() => handleSelectTab(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`h-10 px-3.5 lg:px-4 rounded-xl text-[13px] lg:text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                className={`h-10 px-2.5 lg:px-3.5 rounded-xl text-[12.5px] lg:text-[13.5px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                   isActive
                     ? item.activePill
                     : 'text-[#425470] hover:bg-[#EFF6FF] hover:text-[#0F2140]'
@@ -142,13 +142,13 @@ export function Header({
                 onNavigate('admin');
                 setMobileMenuOpen(false);
               }}
-              className={`ml-1 inline-flex items-center gap-1.5 h-10 px-3.5 text-xs lg:text-[13px] font-bold rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-[0_6px_16px_-6px_rgba(76,29,149,0.7)] ${
+              className={`ml-0.5 inline-flex items-center gap-1.5 h-10 px-3 lg:px-3.5 text-xs lg:text-[13px] font-bold rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-[0_6px_16px_-6px_rgba(76,29,149,0.7)] ${
                 activeView === 'admin'
                   ? 'bg-gradient-to-r from-[#0F172A] via-[#312E81] to-[#581C87] text-white ring-2 ring-[#A78BFA]'
                   : 'bg-gradient-to-r from-[#1E3A8A] via-[#4338CA] to-[#7C3AED] text-white hover:brightness-110'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>Ustoz paneli</span>
             </button>
           )}

@@ -33,7 +33,7 @@ import {
   getDefaultChannelUsername,
   getDefaultSubBotUsername,
 } from './platformConfig.js';
-import { requireAdminAuth } from './adminAuth.js';
+import { requireAdminAuth, type AuthenticatedAdminRequest } from './adminAuth.js';
 
 export function registerAdminRoutes(app: Express): void {
   app.use(
@@ -133,6 +133,20 @@ export function registerAdminRoutes(app: Express): void {
 
     schedulePersistAdminState();
     return res.json({ ok: true });
+  });
+
+  // Verify caller's admin status (supports server-side ADMIN_EMAILS env var and /admins/{uid})
+  app.get('/api/admin/me', requireAdminAuth, (req: AuthenticatedAdminRequest, res: Response) => {
+    const adminUser = req.adminUser;
+    if (!adminUser) {
+      return res.status(401).json({ ok: false, isAdmin: false });
+    }
+    return res.json({
+      ok: true,
+      isAdmin: true,
+      uid: adminUser.uid,
+      email: adminUser.email,
+    });
   });
 
   // Admin overview snapshot (traffic, activity, exam attempts, drafts, subscribers, bot status)

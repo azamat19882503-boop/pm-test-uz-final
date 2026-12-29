@@ -158,19 +158,34 @@ export function useAppAuth({
       setAuthUser(user);
       setAuthBannerError('');
       if (user) {
+        const [profileRes, adminRes] = await Promise.allSettled([
+          ensureUserProfile(user),
+          checkIsAdmin(user),
+        ]);
+        const adminFlag = adminRes.status === 'fulfilled' ? adminRes.value : false;
+        setIsAdmin(adminFlag);
+        if (profileRes.status === 'fulfilled') {
+          setUserProfile(profileRes.value);
+        } else {
+          console.error('Auth profile hydration error:', profileRes.reason);
+          setAuthBannerError(
+            'Foydalanuvchi profilini yuklashda xatolik yuz berdi. Internet yoki Firestore ruxsatlarini tekshirib qayta urinib ko‘ring.',
+          );
+        }
+        if (adminRes.status === 'rejected') {
+          console.error('Admin check error:', adminRes.reason);
+        }
         try {
-          const [profile, adminFlag] = await Promise.all([
-            ensureUserProfile(user),
-            checkIsAdmin(user),
-          ]);
-          setUserProfile(profile);
-          setIsAdmin(adminFlag);
           await refreshPublicData(adminFlag);
-          if (adminFlag) {
-            await onAdminStudentsLoadRef.current();
-          }
         } catch (err) {
-          console.error('Auth hydration error:', err);
+          console.error('Public data refresh error:', err);
+        }
+        if (adminFlag) {
+          try {
+            await onAdminStudentsLoadRef.current();
+          } catch (err) {
+            console.error('Admin students load error:', err);
+          }
         }
       } else {
         setUserProfile(null);
@@ -186,7 +201,21 @@ export function useAppAuth({
   const handleSignIn = async () => {
     setAuthBannerError('');
     try {
-      await signInWithGoogle();
+      const signedInUser = await signInWithGoogle();
+      const adminOk = await checkIsAdmin(signedInUser);
+      setIsAdmin(adminOk);
+      if (!adminOk) {
+        const emailLabel = signedInUser.email || 'tanlangan Google akkaunti';
+        if (!signedInUser.emailVerified) {
+          setAuthBannerError(
+            `«${emailLabel}» email manzili tasdiqlanmagan. Ustoz paneli uchun tasdiqlangan admin Google akkaunti kerak.`,
+          );
+        } else {
+          setAuthBannerError(
+            `Siz «${emailLabel}» akkaunti bilan kirdingiz, lekin bu email adminlar ro‘yxatida yo‘q — shu sababli «Ustoz paneli» tugmasi ko‘rinmaydi.`,
+          );
+        }
+      }
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
