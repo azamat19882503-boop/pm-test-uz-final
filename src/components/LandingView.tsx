@@ -1,122 +1,87 @@
 import {
   ArrowRight,
-  BookOpen,
   CheckCircle2,
-  LogIn,
+  HeartHandshake,
   Play,
   ShieldCheck,
-  Trophy,
 } from 'lucide-react';
 import type { HomeViewProps } from './homeData.ts';
 import { SUBJECT_CARDS } from './homeData.ts';
 import { PWAInstallButton } from './PWAWidgets.tsx';
-import { PlatformGuideSection } from './PlatformGuideSection.tsx';
 import { ExamCountdownBanner } from './ExamCountdownBanner.tsx';
 import { isTelegramWebApp } from '../lib/telegramWebApp.ts';
 
 export function LandingView({
-  activeTab,
-  onNavigate,
+  onTabChange,
   onStartSection,
-  onLaunchMode,
-  onOpenWorkspace,
-  onOpenLogin,
 }: HomeViewProps) {
   const bottomPad = isTelegramWebApp() ? 'pb-8' : 'pb-20';
-
-  if (activeTab === 'guide') {
-    return (
-      <div className={`space-y-8 sm:space-y-12 pt-6 sm:pt-8 ${bottomPad}`}>
-        <PlatformGuideSection
-          onNavigate={onNavigate}
-          onLaunchMode={onLaunchMode}
-          onOpenWorkspace={onOpenWorkspace}
-          isSignedIn={false}
-          alwaysOpen
-        />
-      </div>
-    );
-  }
-
   const startFreeFiveTest = () => onStartSection({ section: 'free', questionCount: 5 });
 
   return (
     <div className={`space-y-10 sm:space-y-14 pt-6 sm:pt-8 ${bottomPad}`}>
-      {/* Compact Hero for Guests (shown on home/student/parent tabs unless guide) */}
-      {activeTab !== 'parent' && (
-        <section className="pb-2 surface-hero">
-          <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-stretch">
-              <div className="lg:col-span-6 flex flex-col justify-center">
-                <p className="text-xs sm:text-[13px] font-bold tracking-wide text-gradient-brand mb-3">
-                  3–4-sinf o‘quvchilari va ota-onalari uchun
-                </p>
-                <h1 className="font-display text-[clamp(1.9rem,3.4vw,2.95rem)] leading-[1.1] font-extrabold tracking-[-0.03em] text-[#0F2140] [text-wrap:balance] mb-4">
-                  Prezident maktablariga{' '}
-                  <span className="text-gradient-brand">ishonchli va tizimli</span>{' '}
-                  tayyorgarlik
-                </h1>
-                <p className="text-[15px] sm:text-base leading-[1.68] text-[#425470] max-w-[52ch] mb-6">
-                  Kuniga 10–15 daqiqalik qisqa mashqlar bilan bola mustaqil fikrlashni o‘rganadi.
-                  Ro‘yxatdan o‘tmasdan hoziroq 5 ta bepul sinov savolini yechib ko‘ring.
-                </p>
+      {/* Hero Section */}
+      <section className="pb-2 surface-hero">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center">
+              <p className="text-xs sm:text-[13px] font-bold tracking-wide text-gradient-brand mb-3">
+                3–4-sinf o‘quvchilari va ota-onalari uchun
+              </p>
+              <h1 className="font-display text-[clamp(1.9rem,3.4vw,2.95rem)] leading-[1.1] font-extrabold tracking-[-0.03em] text-[#0F2140] [text-wrap:balance] mb-4">
+                Prezident maktablariga{' '}
+                <span className="text-gradient-brand">ishonchli va tizimli</span>{' '}
+                tayyorgarlik
+              </h1>
+              <p className="text-[15px] sm:text-base leading-[1.68] text-[#425470] max-w-[52ch] mb-6">
+                Kuniga 10–15 daqiqalik qisqa mashqlar bilan bola mustaqil fikrlashni o‘rganadi.
+                Ro‘yxatdan o‘tmasdan hoziroq 5 ta bepul sinov savolini yechib ko‘ring.
+              </p>
 
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={startFreeFiveTest}
-                    className="btn-primary-soft inline-flex items-center justify-center gap-2.5 px-6 sm:px-7 py-3.5 text-[15px] sm:text-base font-extrabold rounded-2xl shadow-[0_14px_30px_-10px_rgba(37,99,235,0.55)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-                  >
-                    <Play className="w-5 h-5 fill-current shrink-0" />
-                    <span>Bepul 5 ta sinov testini yechib ko‘rish</span>
-                  </button>
-
-                  {onOpenLogin && (
-                    <button
-                      type="button"
-                      onClick={onOpenLogin}
-                      className="btn-secondary-soft inline-flex items-center justify-center gap-2 px-5 py-3.5 text-sm sm:text-[15px] font-bold rounded-2xl cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0088CC]"
-                    >
-                      <LogIn className="w-4 h-4 text-[#0088CC] shrink-0" />
-                      <span>Kirish</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 mt-5 text-xs sm:text-[13px] font-medium text-[#425470]">
-                  <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
-                    Ro‘yxatdan o‘tish shart emas
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
-                    Tushunarli o‘zbekcha izohlar
-                  </span>
-                  <PWAInstallButton compact />
-                </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={startFreeFiveTest}
+                  className="btn-primary-soft inline-flex items-center justify-center gap-2.5 px-6 sm:px-7 py-3.5 text-[15px] sm:text-base font-extrabold rounded-2xl shadow-[0_14px_30px_-10px_rgba(37,99,235,0.55)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+                >
+                  <Play className="w-5 h-5 fill-current shrink-0" />
+                  <span>Bepul 5 ta sinov testini yechib ko‘rish</span>
+                </button>
               </div>
 
-              <div className="lg:col-span-6 hidden sm:block">
-                <div className="relative h-[300px] lg:h-full lg:min-h-[340px] rounded-3xl overflow-hidden bg-gradient-to-br from-[#BFDBFE] via-[#DBEAFE] to-[#CCFBF1] border-2 border-white shadow-[0_24px_48px_-20px_rgba(37,99,235,0.32)]">
-                  <img
-                    src="/assets/images/hero_uzbek_student_photo.webp"
-                    alt="Yorug‘ xonada geometriya masalasini yechayotgan 4-sinf o‘quvchisi"
-                    width={960}
-                    height={717}
-                    loading="eager"
-                    decoding="async"
-                    fetchPriority="high"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover object-[center_25%]"
-                  />
-                </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 mt-5 text-xs sm:text-[13px] font-medium text-[#425470]">
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
+                  Ro‘yxatdan o‘tish shart emas
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
+                  Tushunarli o‘zbekcha izohlar
+                </span>
+                <PWAInstallButton compact />
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 hidden sm:block">
+              <div className="relative h-[300px] lg:h-full lg:min-h-[340px] rounded-3xl overflow-hidden bg-gradient-to-br from-[#BFDBFE] via-[#DBEAFE] to-[#CCFBF1] border-2 border-white shadow-[0_24px_48px_-20px_rgba(37,99,235,0.32)]">
+                <img
+                  src="/assets/images/hero_uzbek_student_photo.webp"
+                  alt="Yorug‘ xonada geometriya masalasini yechayotgan 4-sinf o‘quvchisi"
+                  width={960}
+                  height={717}
+                  loading="eager"
+                  decoding="async"
+                  fetchPriority="high"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover object-[center_25%]"
+                />
               </div>
             </div>
           </div>
-        </section>
-      )}
+        </div>
+      </section>
 
-      {/* Exam Countdown Timer (100% open to everyone) */}
+      {/* Exam Countdown Timer (ONLY rendered here on the entire site) */}
       <ExamCountdownBanner />
 
       {/* 3 Core Subjects */}
@@ -180,10 +145,10 @@ export function LandingView({
         </div>
       </section>
 
-      {/* Benefits for Parents */}
+      {/* Benefits for Parents (short teaser with single CTA) */}
       <section className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8">
         <div className="card-soft rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
-          <div className="lg:col-span-6 h-56 lg:h-full lg:min-h-[320px] bg-[#DBEAFE] overflow-hidden">
+          <div className="lg:col-span-6 h-56 lg:h-full lg:min-h-[300px] bg-[#DBEAFE] overflow-hidden">
             <img
               src="/assets/images/parent_child_study.webp"
               alt="Farzandi bilan birga tayyorlanayotgan ona"
@@ -239,44 +204,20 @@ export function LandingView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-[#E6EEF7]">
+            <div className="pt-4 border-t border-[#E6EEF7]">
               <button
                 type="button"
-                onClick={startFreeFiveTest}
-                className="btn-primary-soft px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                onClick={() => onTabChange('parent')}
+                className="btn-primary-soft px-5 py-3 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
-                <Play className="w-4 h-4 fill-current shrink-0" />
-                <span>Bepul sinab ko‘rish</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('parent')}
-                className="btn-secondary-soft px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4 shrink-0 text-[#059669]" />
-                <span>Tariflar va ota-ona bo‘limi</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('ranking')}
-                className="btn-secondary-soft px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-              >
-                <Trophy className="w-4 h-4 shrink-0 text-[#2563EB]" />
-                <span>Reyting</span>
+                <HeartHandshake className="w-4 h-4 shrink-0" />
+                <span>Ota-ona sahifasiga o‘tish</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
             </div>
           </div>
         </div>
       </section>
-
-      {/* Open 3-Step Guide & Full Platform Info */}
-      <PlatformGuideSection
-        onNavigate={onNavigate}
-        onLaunchMode={onLaunchMode}
-        onOpenWorkspace={onOpenWorkspace}
-        isSignedIn={false}
-        alwaysOpen
-      />
     </div>
   );
 }

@@ -69,7 +69,7 @@ export default function App() {
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [activeView]);
+  }, [activeView, homeTab]);
 
   useEffect(() => {
     if (activeView !== 'session') {
@@ -251,7 +251,7 @@ export default function App() {
           <AppMainRoutes
             activeView={activeView}
             homeTab={homeTab}
-            onTabChange={setHomeTab}
+            onTabChange={handleSelectHomeTab}
             onNavigate={setActiveView}
             sessionSubMode={sessionSubMode}
             setSessionSubMode={setSessionSubMode}

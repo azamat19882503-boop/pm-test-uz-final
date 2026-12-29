@@ -253,7 +253,7 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
 
   return (
     <>
-      {activeView === 'home' && (
+      {activeView === 'home' && homeTab !== 'parent' && (
         <HomeView
           activeTab={homeTab}
           onTabChange={onTabChange}
@@ -314,6 +314,7 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
             activeView === 'arena' ||
             activeView === 'ranking' ||
             activeView === 'parent' ||
+            (activeView === 'home' && homeTab === 'parent') ||
             activeView === 'admin') && <ViewLoadingFallback />}
 
         {activeView === 'skilltree' && !isWaitingForQuestions && (
@@ -492,7 +493,7 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
           />
         )}
 
-        {activeView === 'parent' && !isWaitingForQuestions && (
+        {(activeView === 'parent' || (activeView === 'home' && homeTab === 'parent')) && !isWaitingForQuestions && (
           <ParentStrategyView
             userProfile={displayedUserProfile}
             localXp={localProgress.xp}
@@ -508,6 +509,8 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
             timings={ecoState.timings}
             skillTree={skillTreeSummary}
             isAdmin={isAdminUnlocked}
+            onRefreshSubscriptionStatus={onRefreshSubscriptionStatus}
+            refreshingSubscription={refreshingSubscription}
           />
         )}
       </Suspense>

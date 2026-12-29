@@ -1,4 +1,4 @@
-import { Check, Crown } from 'lucide-react';
+import { Check, Crown, RefreshCw } from 'lucide-react';
 import {
   formatUzs,
   SUBSCRIPTION_PLANS,
@@ -8,12 +8,18 @@ import {
 interface ParentPlansSectionProps {
   isProActive: boolean;
   freeQuestions: number;
+  subscriptionEndLabel?: string;
+  refreshingSubscription?: boolean;
+  onRefreshSubscriptionStatus?: () => Promise<void> | void;
   onSelectPlan: (planId: PaidSubscriptionPlan) => void;
 }
 
 export function ParentPlansSection({
   isProActive,
   freeQuestions,
+  subscriptionEndLabel,
+  refreshingSubscription = false,
+  onRefreshSubscriptionStatus,
   onSelectPlan,
 }: ParentPlansSectionProps) {
   return (
@@ -28,14 +34,44 @@ export function ParentPlansSection({
             Farzandingiz uchun eng qulay tarifni tanlang
           </h2>
           <p className="text-sm text-slate-600 mt-1">
-            To‘lov cheki skrinshotini saytga yuklang yoki Telegram orqali 1 tugma bilan yuboring — obuna tezda faollashtiriladi.
+            «Bepul» va «To‘liq obuna» farqlari bilan tanishing. To‘lov cheki skrinshotini saytga yuklang yoki Telegram orqali yuboring — obuna tezda faollashtiriladi.
           </p>
         </div>
-        {isProActive && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold w-fit shrink-0">
-            <Crown className="w-3.5 h-3.5" />
-            <span>PRO obunangiz faol</span>
+      </div>
+
+      {/* Current Subscription Status Strip */}
+      <div className="rounded-2xl bg-[#F8FAFE] border border-[#DCE7F7] px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm">
+          <span
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border font-bold ${
+              isProActive
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-slate-100 border-slate-200 text-slate-700'
+            }`}
+          >
+            <Crown className={`w-3.5 h-3.5 ${isProActive ? 'text-emerald-600' : 'text-slate-500'}`} />
+            <span>Joriy holat: {isProActive ? 'To‘liq obuna (Faol)' : 'Bepul tarif (Faol emas)'}</span>
           </span>
+          {isProActive && subscriptionEndLabel ? (
+            <span className="text-slate-600 font-medium">
+              Tugash sanasi: <strong className="text-[#0F2140]">{subscriptionEndLabel}</strong>
+            </span>
+          ) : (
+            <span className="text-slate-500">
+              Barcha mavzular, PDF materiallar va to‘liq tahlillarni ochish uchun tarifni tanlang.
+            </span>
+          )}
+        </div>
+        {onRefreshSubscriptionStatus && (
+          <button
+            type="button"
+            onClick={() => void onRefreshSubscriptionStatus()}
+            disabled={refreshingSubscription}
+            className="h-9 px-3.5 rounded-xl border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingSubscription ? 'animate-spin' : ''}`} />
+            <span>Holatni yangilash</span>
+          </button>
         )}
       </div>
 
