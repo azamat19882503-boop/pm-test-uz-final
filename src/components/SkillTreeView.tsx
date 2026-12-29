@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
-  ChevronDown,
   Crown,
   Lock,
   Play,
@@ -48,7 +47,6 @@ export function SkillTreeView({
   onStartDynamicCatalog,
 }: SkillTreeViewProps) {
   const [selectedDomain, setSelectedDomain] = useState<SkillDomain>('matematika');
-  const [templatesOpen, setTemplatesOpen] = useState(false);
 
   const allNodes = useMemo(
     () => computeSkillTreeProgress(questions, timings, completedIds),
@@ -362,45 +360,30 @@ export function SkillTreeView({
         </div>
       </section>
 
-      {/* Default-Closed Accordion: Endless Practice Templates */}
+      {/* Endless Practice Templates (Always Open) */}
       <section className="card-soft rounded-3xl overflow-hidden">
         <div
           aria-hidden="true"
           className="h-1.5 w-full bg-gradient-to-r from-[#0D9488] via-[#2563EB] to-[#EA580C]"
         />
-        <button
-          type="button"
-          aria-expanded={templatesOpen}
-          onClick={() => setTemplatesOpen((prev) => !prev)}
-          className="w-full px-5 sm:px-7 py-5 flex items-center justify-between gap-4 text-left hover:bg-[#F5F9FF]/70 transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#0D9488] to-[#059669] text-white flex items-center justify-center shrink-0">
-              <RefreshCw className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0F2140] leading-snug">
-                  Cheksiz mashqlar to‘plami (Sonlari har safar o‘zgaradigan misollar)
-                </h2>
-                {!isSubscriptionActive && <PremiumBadge tone="gold" />}
-              </div>
-              <p className="text-xs sm:text-sm text-[#425470] mt-0.5">
-                {DYNAMIC_TEMPLATES.length} xil mashq · Javobni yodlab olmaslik uchun · Internetsiz ishlaydi
-              </p>
-            </div>
+        <div className="w-full px-5 sm:px-7 py-5 flex items-center gap-3.5 text-left">
+          <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#0D9488] to-[#059669] text-white flex items-center justify-center shrink-0">
+            <RefreshCw className="w-5 h-5" />
           </div>
-          <span
-            className={`w-9 h-9 rounded-xl bg-[#F0FDFA] text-[#0F766E] flex items-center justify-center shrink-0 transition-transform duration-200 ${
-              templatesOpen ? 'rotate-180 bg-[#0D9488] text-white' : ''
-            }`}
-          >
-            <ChevronDown className="w-5 h-5" />
-          </span>
-        </button>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0F2140] leading-snug">
+                Cheksiz mashqlar to‘plami (Sonlari har safar o‘zgaradigan misollar)
+              </h2>
+              {!isSubscriptionActive && <PremiumBadge tone="gold" />}
+            </div>
+            <p className="text-xs sm:text-sm text-[#425470] mt-0.5">
+              {DYNAMIC_TEMPLATES.length} xil mashq · Javobni yodlab olmaslik uchun · Internetsiz ishlaydi
+            </p>
+          </div>
+        </div>
 
-        {templatesOpen && (
-          <div className="px-5 sm:px-7 pb-7 pt-4 border-t border-[#E6EEF7] space-y-5">
+        <div className="px-5 sm:px-7 pb-7 pt-4 border-t border-[#E6EEF7] space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-sm text-[#425470]">
                 Har safar yangi sonlar va shartlar tuziladi. O‘zingizga kerakli mashq turini tanlang.
@@ -472,8 +455,7 @@ export function SkillTreeView({
                 );
               })}
             </div>
-          </div>
-        )}
+        </div>
       </section>
     </div>
     </ContentProtectionGuard>

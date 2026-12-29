@@ -72,7 +72,7 @@ export function DashboardHeroCard({
             <div className="rounded-2xl bg-white border border-[#E2ECF8] px-3 sm:px-4 py-2.5">
               <p className="text-[11px] font-medium text-[#617492]">Ballar</p>
               <p className="font-mono tabular-nums text-base sm:text-lg font-extrabold text-[#1D4ED8] mt-0.5">
-                {currentXp} XP
+                {currentXp} ball
               </p>
             </div>
             <div className="rounded-2xl bg-white border border-[#E2ECF8] px-3 sm:px-4 py-2.5">

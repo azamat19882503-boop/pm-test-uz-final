@@ -85,21 +85,16 @@ export function SessionSummaryModal({
             </div>
           </div>
         </div>
-        {dailyLimitMessage && (
-          <div className="rounded-2xl border border-[#FCD34D] bg-[#FFFBEB] p-4 sm:p-5 text-center space-y-3 max-w-lg mx-auto">
-            <p className="text-sm font-semibold text-[#92400E] leading-relaxed">
-              {dailyLimitMessage}
-            </p>
-            {onOpenSubscription && (
-              <button
-                type="button"
-                onClick={onOpenSubscription}
-                className="btn-gold-soft h-11 px-6 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Crown className="w-4 h-4 shrink-0" />
-                <span>Obunani faollashtirish</span>
-              </button>
-            )}
+        {dailyLimitMessage && onOpenSubscription && (
+          <div className="rounded-2xl border border-[#FCD34D] bg-[#FFFBEB] p-4 sm:p-5 text-center max-w-lg mx-auto">
+            <button
+              type="button"
+              onClick={onOpenSubscription}
+              className="btn-gold-soft h-11 px-6 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Crown className="w-4 h-4 shrink-0" />
+              <span>Obunani faollashtirish</span>
+            </button>
           </div>
         )}
         <p className="text-xs text-[#617492] max-w-md mx-auto">

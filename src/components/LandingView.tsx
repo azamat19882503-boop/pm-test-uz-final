@@ -34,7 +34,7 @@ export function LandingView({
                 tayyorgarlik
               </h1>
               <p className="text-[15px] sm:text-base leading-[1.68] text-[#425470] max-w-[52ch] mb-6">
-                Kuniga 10–15 daqiqalik qisqa mashqlar bilan bola mustaqil fikrlashni o‘rganadi.
+                Har kunlik mashqlar bilan bola mustaqil fikrlashni o‘rganadi.
                 Ro‘yxatdan o‘tmasdan hoziroq 5 ta bepul sinov savolini yechib ko‘ring.
               </p>
 
@@ -125,9 +125,6 @@ export function LandingView({
               </div>
               <div className="p-3.5 sm:p-4 md:p-6 flex flex-col justify-between flex-1 gap-2 md:gap-4 min-w-0">
                 <div className="space-y-1.5">
-                  <p className="text-[11px] font-semibold text-[#617492] hidden md:block">
-                    {card.topics}
-                  </p>
                   <h3 className="font-display text-base md:text-xl font-bold text-[#0F2140] leading-snug tracking-[-0.015em]">
                     {card.title}
                   </h3>

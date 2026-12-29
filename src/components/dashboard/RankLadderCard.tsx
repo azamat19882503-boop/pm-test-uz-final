@@ -19,7 +19,7 @@ export function RankLadderCard({ currentXp, rankTitle }: RankLadderCardProps) {
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
           <span className="font-display font-bold text-[#0F2140]">Darajalar zinapoyasi</span>
           <span className="font-mono tabular-nums font-bold text-[#1D4ED8]">
-            {currentXp} XP · {rankTitle}
+            {currentXp} ball · {rankTitle}
           </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">

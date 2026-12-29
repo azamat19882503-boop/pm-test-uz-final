@@ -18,6 +18,11 @@ import {
 import type { IrtLevel, LeaderboardEntry, LeagueTier, Question } from '../types.ts';
 import { getQuestionIrtLevel, IRT_META } from '../lib/skillTree.ts';
 import { RANKS, SUBJECT_LABELS } from '../lib/gamification.ts';
+import {
+  DUEL_TRIAL_LIMIT,
+  getDuelTrialQuestions,
+  saveDuelTrialQuestions,
+} from '../lib/accessControl.ts';
 import { ShareButton } from './ShareButton.tsx';
 
 export type ArenaTab = 'duel' | 'olympiad' | 'ranking' | 'leagues';
@@ -34,6 +39,7 @@ interface ArenaViewProps {
   initialTab?: ArenaTab;
   onTabChange?: (tab: ArenaTab) => void;
   rankingContent?: ReactNode;
+  isSubscriptionActive?: boolean;
 }
 
 interface LeagueMeta {
@@ -136,7 +142,7 @@ function getNextSundayTashkentCountdown(nowMs: number) {
   return { days, hours, minutes, seconds, isLiveNow: day === 0 && hour >= 10 && hour < 12 };
 }
 
-const DUEL_TOTAL_QUESTIONS = 7;
+const DUEL_TOTAL_QUESTIONS = DUEL_TRIAL_LIMIT;
 const DUEL_DURATION_SEC = 300; // 5 minutes
 
 export function ArenaView({
@@ -151,6 +157,7 @@ export function ArenaView({
   initialTab = 'duel',
   onTabChange,
   rankingContent,
+  isSubscriptionActive = false,
 }: ArenaViewProps) {
   const [activeTab, setActiveTab] = useState<ArenaTab>(initialTab);
   const [rulesOpenMobile, setRulesOpenMobile] = useState(false);
@@ -242,12 +249,27 @@ export function ArenaView({
 
   const startDuel = () => {
     const published = questions.filter((q) => q.status === 'published');
-    const levelMatch = published.filter((q) => getQuestionIrtLevel(q.difficulty) === irtLevel);
-    const pool = levelMatch.length >= DUEL_TOTAL_QUESTIONS ? levelMatch : published;
-    const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, DUEL_TOTAL_QUESTIONS);
+    let pickedQuestions: Question[];
+
+    if (!isSubscriptionActive) {
+      const locked = getDuelTrialQuestions(published.length > 0 ? published : questions);
+      if (locked.length > 0) {
+        pickedQuestions = locked;
+      } else {
+        const levelMatch = published.filter((q) => getQuestionIrtLevel(q.difficulty) === irtLevel);
+        const pool = levelMatch.length >= DUEL_TOTAL_QUESTIONS ? levelMatch : published;
+        const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, DUEL_TOTAL_QUESTIONS);
+        pickedQuestions = saveDuelTrialQuestions(shuffled);
+      }
+    } else {
+      const levelMatch = published.filter((q) => getQuestionIrtLevel(q.difficulty) === irtLevel);
+      const pool = levelMatch.length >= DUEL_TOTAL_QUESTIONS ? levelMatch : published;
+      pickedQuestions = [...pool].sort(() => Math.random() - 0.5).slice(0, DUEL_TOTAL_QUESTIONS);
+    }
+
     const pickedRival = RIVALS[Math.floor(Math.random() * RIVALS.length)];
 
-    setDuelQuestions(shuffled);
+    setDuelQuestions(pickedQuestions);
     setRival(pickedRival);
     setCurrentIdx(0);
     setSelectedOpt(null);

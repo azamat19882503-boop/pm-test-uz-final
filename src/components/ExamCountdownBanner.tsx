@@ -59,14 +59,11 @@ export function ExamCountdownBanner({ compact = false }: ExamCountdownBannerProp
               <CalendarClock className="w-6 h-6 text-[#FDE68A]" />
             </div>
             <div className="min-w-0 space-y-1">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#FDE68A]">
-                Barcha uchun ochiq · Imtihon taqvimi
-              </p>
               <h2 className="font-display text-xl sm:text-2xl font-extrabold leading-tight">
                 Prezident maktabi imtihonigacha qolgan vaqt
               </h2>
               <p className="text-xs sm:text-sm text-blue-100">
-                Taxminiy 1-bosqich sanasi: <strong className="text-white">{countdown.targetDateLabel}</strong>. Har kuni 15 daqiqa mashq bilan tayyorlaning.
+                Taxminiy 1-bosqich sanasi: <strong className="text-white">{countdown.targetDateLabel}</strong>. Har kuni natijaviy mashqlar bilan tayyorlaning.
               </p>
             </div>
           </div>

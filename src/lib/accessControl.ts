@@ -316,6 +316,109 @@ export function saveDeviceTrialQuestions(
   return subset;
 }
 
+export const DUEL_TRIAL_LIMIT = 7;
+export const DUEL_TRIAL_STORAGE_KEY = 'pm_duel_trial_v1';
+
+function readRawDuelTrial(): StoredDeviceTrial | null {
+  try {
+    const raw = window.localStorage.getItem(DUEL_TRIAL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDeviceTrial> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const questionIds = Array.isArray(parsed.questionIds)
+      ? parsed.questionIds
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .slice(0, DUEL_TRIAL_LIMIT)
+      : [];
+    const questions = Array.isArray(parsed.questions)
+      ? parsed.questions
+          .filter(
+            (q): q is Question =>
+              Boolean(
+                q &&
+                  typeof q === 'object' &&
+                  typeof q.id === 'string' &&
+                  typeof q.prompt === 'string' &&
+                  Array.isArray(q.options) &&
+                  q.options.length === 4,
+              ),
+          )
+          .slice(0, DUEL_TRIAL_LIMIT)
+      : undefined;
+    if (questionIds.length === 0 && (!questions || questions.length === 0)) {
+      return null;
+    }
+    return {
+      version: 1,
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      questionIds: questionIds.length > 0 ? questionIds : (questions || []).map((q) => q.id),
+      ...(questions && questions.length > 0 ? { questions } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function hasDuelTrialQuestions(): boolean {
+  return readRawDuelTrial() !== null;
+}
+
+export function getDuelTrialQuestions(fallbackPool: Question[] = []): Question[] {
+  const stored = readRawDuelTrial();
+  if (!stored) return [];
+  if (stored.questions && stored.questions.length > 0) {
+    return stored.questions.slice(0, DUEL_TRIAL_LIMIT);
+  }
+  if (fallbackPool.length === 0) return [];
+  const byId = new Map<string, Question>();
+  for (const q of fallbackPool) {
+    byId.set(q.id, q);
+  }
+  const resolved: Question[] = [];
+  for (const id of stored.questionIds) {
+    const match = byId.get(id);
+    if (match) resolved.push(match);
+  }
+  return resolved.slice(0, DUEL_TRIAL_LIMIT);
+}
+
+/**
+ * Locks a device's 7-question 1v1 duel set once. Subsequent calls preserve the
+ * original 7 questions so unsubscribed users always replay the exact same set.
+ */
+export function saveDuelTrialQuestions(questions: Question[]): Question[] {
+  const existing = readRawDuelTrial();
+  if (existing && existing.questions && existing.questions.length > 0) {
+    return existing.questions.slice(0, DUEL_TRIAL_LIMIT);
+  }
+  const subset = questions.slice(0, DUEL_TRIAL_LIMIT);
+  if (subset.length === 0 || existing) {
+    return subset;
+  }
+  const questionIds = subset.map((q) => q.id);
+  const fullPayload: StoredDeviceTrial = {
+    version: 1,
+    savedAt: Date.now(),
+    questionIds,
+    questions: subset,
+  };
+  try {
+    window.localStorage.setItem(DUEL_TRIAL_STORAGE_KEY, JSON.stringify(fullPayload));
+  } catch {
+    try {
+      const compactPayload: StoredDeviceTrial = {
+        version: 1,
+        savedAt: Date.now(),
+        questionIds,
+      };
+      window.localStorage.setItem(DUEL_TRIAL_STORAGE_KEY, JSON.stringify(compactPayload));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return subset;
+}
+
 export interface ExamCountdown {
   targetYear: number;
   days: number;

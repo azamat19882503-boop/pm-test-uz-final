@@ -102,13 +102,13 @@ export function LiveActivityPopup({ enabled, leaderboard }: LiveActivityPopupPro
         list.push({
           id: `lb_st_${entry.userId}`,
           text: `${name} ${entry.streak} kunlik uzluksiz mashq seriyasiga erishdi!`,
-          meta: `${entry.grade} · ${entry.xp} XP`,
+          meta: `${entry.grade} · ${entry.xp} ball`,
           kind: 'streak',
         });
       } else {
         list.push({
           id: `lb_xp_${entry.userId}`,
-          text: `${name} ${entry.xp} XP to‘plab yuqori natija ko‘rsatmoqda!`,
+          text: `${name} ${entry.xp} ball to‘plab yuqori natija ko‘rsatmoqda!`,
           meta: `${entry.grade} · ${entry.district}`,
           kind: 'high_score',
         });

@@ -189,7 +189,6 @@ export function QuickSubjectStrip({ onStartSection }: QuickSubjectStripProps) {
                 <p className="font-display text-sm sm:text-base font-bold text-[#0F2140] truncate">
                   {card.title}
                 </p>
-                <p className="text-xs text-[#617492] mt-0.5 truncate">{card.topics}</p>
               </div>
               <span
                 className={`inline-flex items-center gap-1 text-xs font-bold whitespace-nowrap shrink-0 ${card.accentText}`}

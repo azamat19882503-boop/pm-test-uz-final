@@ -7,18 +7,23 @@ import {
   DAILY_FREE_LIMIT,
   DEVICE_TRIAL_LIMIT,
   DEVICE_TRIAL_STORAGE_KEY,
+  DUEL_TRIAL_LIMIT,
+  DUEL_TRIAL_STORAGE_KEY,
   FREE_STARTER_NODE_IDS,
   PREMIUM_FEATURES,
   getDailyFreeUsage,
   getDeviceTrialQuestions,
   getDeviceTrialStorageKey,
+  getDuelTrialQuestions,
   getExamCountdown,
   hasDeviceTrialQuestions,
+  hasDuelTrialQuestions,
   hasReachedDailyFreeLimit,
   isFreeStarterNode,
   isUserSubscriptionActive,
   recordDailyFreeUsage,
   saveDeviceTrialQuestions,
+  saveDuelTrialQuestions,
 } from '../accessControl.ts';
 
 function makeQuestion(id: string, prompt = `Savol ${id}`, subject: Subject = 'matematika'): Question {
@@ -430,6 +435,37 @@ describe('accessControl', () => {
       assert.equal(subjects.has('mantiq'), true);
       assert.equal(subjects.has('ingliz_tili'), true);
       assert.equal(new Set(picked.map((q) => q.id)).size, 5);
+    });
+
+    it('locks 1v1 duel trial to the exact same 7 questions on rematch', () => {
+      assert.equal(DUEL_TRIAL_LIMIT, 7);
+      assert.equal(hasDuelTrialQuestions(), false);
+
+      const firstBatch = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8', 'd9'].map((id) =>
+        makeQuestion(id),
+      );
+      const saved = saveDuelTrialQuestions(firstBatch);
+      assert.equal(hasDuelTrialQuestions(), true);
+      assert.deepEqual(
+        saved.map((q) => q.id),
+        ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'],
+      );
+
+      // Subsequent rematch call with a completely different pool keeps original 7
+      const secondBatch = ['x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7'].map((id) => makeQuestion(id));
+      const replayed = saveDuelTrialQuestions(secondBatch);
+      assert.deepEqual(
+        replayed.map((q) => q.id),
+        ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'],
+      );
+      assert.deepEqual(
+        getDuelTrialQuestions().map((q) => q.id),
+        ['d1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7'],
+      );
+
+      // Stored independently from the 5-question practice trial
+      assert.notEqual(DUEL_TRIAL_STORAGE_KEY, DEVICE_TRIAL_STORAGE_KEY);
+      assert.equal(hasDeviceTrialQuestions('aralash'), false);
     });
   });
 });

@@ -425,6 +425,7 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
             userDistrict={userProfile?.district || 'Toshkent'}
             userXp={userProfile ? userProfile.xp : localProgress.xp}
             irtLevel={currentIrtLevel}
+            isSubscriptionActive={isSubscriptionActive}
             onAddArenaXp={onAddArenaXp}
             onLaunchOmr={() => launchSession({ mode: 'omr' })}
             initialTab={activeView === 'ranking' ? 'ranking' : 'duel'}
