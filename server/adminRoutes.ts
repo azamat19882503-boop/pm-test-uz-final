@@ -594,7 +594,7 @@ export function registerAdminRoutes(app: Express): void {
         baseTargetUrl,
         telegramId,
         record.expiresAt,
-        { proGrant: true, displayName: record.fullName },
+        { proGrant: true, displayName: record.fullName, botToken: subToken },
       );
       await resetChatMenuButtonToDefault(subToken, telegramId);
       callTelegramApi(subToken, 'sendMessage', {

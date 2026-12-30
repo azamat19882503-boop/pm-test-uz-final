@@ -109,11 +109,11 @@ export function getTelegramLaunchTokenFromUrl(): string {
   try {
     const searchParams = new URLSearchParams(window.location.search);
     const fromSearch = (searchParams.get('tgLaunch') || '').trim();
-    if (fromSearch && fromSearch.length <= 512) return fromSearch;
+    if (fromSearch && fromSearch.length <= 768) return fromSearch;
     const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
     const hashParams = new URLSearchParams(hash);
     const fromHash = (hashParams.get('tgLaunch') || '').trim();
-    return fromHash && fromHash.length <= 512 ? fromHash : '';
+    return fromHash && fromHash.length <= 768 ? fromHash : '';
   } catch {
     return '';
   }

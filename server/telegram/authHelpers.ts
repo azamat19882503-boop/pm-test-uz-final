@@ -192,7 +192,7 @@ export function createTelegramLaunchToken(
   const tgId = String(telegramId || '').replace(/[^\d]/g, '');
   if (!/^\d{5,20}$/.test(tgId) || botTokens.length === 0) return '';
   const nowSec = Math.floor(Date.now() / 1000);
-  const maxExpSec = nowSec + 180 * 86400;
+  const maxExpSec = nowSec + 366 * 86400;
   const subExpSec =
     typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > Date.now()
       ? Math.ceil(expiresAt / 1000)
@@ -222,9 +222,12 @@ export function buildTelegramWebAppLaunchUrl(
   baseUrl: string,
   telegramId: string,
   expiresAt: number | null,
-  opts?: { proGrant?: boolean; displayName?: string },
+  opts?: { proGrant?: boolean; displayName?: string; botToken?: string },
 ): string {
-  const token = createTelegramLaunchToken(telegramId, expiresAt, undefined, opts);
+  const preferredTokens = opts?.botToken
+    ? [opts.botToken, ...getConfiguredTelegramTokens().filter((t) => t !== opts.botToken)]
+    : undefined;
+  const token = createTelegramLaunchToken(telegramId, expiresAt, preferredTokens, opts);
   if (!token) return baseUrl;
   try {
     const u = new URL(baseUrl);
@@ -243,6 +246,7 @@ export function verifyTelegramLaunchToken(
   telegramId: string;
   proGrant: boolean;
   unlimited: boolean;
+  iatMs: number;
   expMs: number;
   displayName?: string;
 } | null {
@@ -270,12 +274,14 @@ export function verifyTelegramLaunchToken(
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
       tgId?: unknown;
+      iat?: unknown;
       exp?: unknown;
       proGrant?: unknown;
       unlimited?: unknown;
       name?: unknown;
     };
     const tgId = String(parsed.tgId ?? '').replace(/[^\d]/g, '');
+    const iat = Number(parsed.iat ?? 0);
     const exp = Number(parsed.exp ?? 0);
     const nowSec = Math.floor(Date.now() / 1000);
     if (!/^\d{5,20}$/.test(tgId) || !Number.isFinite(exp) || exp <= nowSec) {
@@ -285,6 +291,7 @@ export function verifyTelegramLaunchToken(
       telegramId: tgId,
       proGrant: parsed.proGrant === 1,
       unlimited: parsed.unlimited === 1,
+      iatMs: Number.isFinite(iat) && iat > 0 ? iat * 1000 : 0,
       expMs: exp * 1000,
       displayName: typeof parsed.name === 'string' ? sanitizeString(parsed.name, 60) : undefined,
     };
@@ -435,13 +442,59 @@ export function registerTelegramAuthRoutes(app: Express): void {
       state,
     );
 
-    // If this stateless instance has no local record for the user yet (e.g. cold start on ephemeral /tmp),
-    // honor the server-signed HMAC proGrant carried inside the "Testlarni boshlash" button.
-    // Live blocked/rejected/expired records always win over the token.
-    if (!resolved.found && verified.proGrant && verified.expMs > now) {
+    // Honor the server-signed HMAC proGrant carried inside the "Testlarni boshlash" button
+    // whenever this instance has no record yet OR only has a stale pending record.
+    // Explicit blocked/rejected records (or expiry updated AFTER token issuance) always win.
+    const isExplicitlyDenied = resolved.status === 'blocked' || resolved.status === 'rejected';
+    const expiredAfterToken =
+      resolved.status === 'expired' &&
+      typeof sub?.updatedAt === 'number' &&
+      verified.iatMs > 0 &&
+      sub.updatedAt > verified.iatMs;
+    if (
+      !resolved.isPremium &&
+      !isExplicitlyDenied &&
+      !expiredAfterToken &&
+      verified.proGrant &&
+      verified.expMs > now
+    ) {
+      const grantedEnd = verified.unlimited ? null : verified.expMs;
       sessionUser.isPro = true;
       sessionUser.plan = 'pro';
-      sessionUser.proExpiresAt = verified.unlimited ? null : verified.expMs;
+      sessionUser.proExpiresAt = grantedEnd;
+
+      // Self-heal stale/missing local record so subsequent status polls also reflect PRO
+      const existingSub = state.subscribers[verified.telegramId];
+      if (!existingSub || existingSub.status === 'pending' || existingSub.status === 'expired') {
+        state.subscribers[verified.telegramId] = {
+          telegramId: verified.telegramId,
+          fullName: displayName,
+          username: existingSub?.username || '',
+          plan: existingSub?.plan || '30d',
+          status: 'active',
+          amountUzs: existingSub?.amountUzs || 49000,
+          createdAt: existingSub?.createdAt || now,
+          updatedAt: now,
+          expiresAt: grantedEnd,
+          accessCode: existingSub?.accessCode || '',
+          deviceLabel: existingSub?.deviceLabel || '',
+          receiptNote: existingSub?.receiptNote || 'Telegram tasdiqlangan havola orqali sinxronlandi',
+          receiptFileId: existingSub?.receiptFileId,
+          receiptImageDataUrl: existingSub?.receiptImageDataUrl,
+          source: existingSub?.source || 'telegram',
+          contact: existingSub?.contact,
+          siteUserId: existingSub?.siteUserId,
+          discountEligible: false,
+        };
+      }
+      const existingAppr = state.pendingApprovals[verified.telegramId];
+      if (existingAppr && existingAppr.status === 'pending') {
+        existingAppr.status = 'approved';
+        existingAppr.isPremium = true;
+        existingAppr.subscriptionEndDate = grantedEnd;
+        existingAppr.updatedAt = now;
+      }
+      flushPersistAdminState();
     }
 
     return res.json({ ok: true, user: sessionUser });

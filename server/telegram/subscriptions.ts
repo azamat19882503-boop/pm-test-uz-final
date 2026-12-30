@@ -597,6 +597,7 @@ export async function activateApprovedSubscription(
     const targetUrl = buildTelegramWebAppLaunchUrl(baseTargetUrl, tgId, subscriptionEndDate, {
       proGrant: true,
       displayName: updated.fullName,
+      botToken,
     });
     await resetChatMenuButtonToDefault(botToken, tgId);
     await callTelegramApi(botToken, 'sendMessage', {

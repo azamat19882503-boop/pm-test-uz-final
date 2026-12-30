@@ -91,6 +91,11 @@ export function useAppAuth({
 
   // Automatically detect Telegram Mini App (WebApp) and verify the Telegram user seamlessly
   // (even when a Firebase Google account is already signed in, so linked PRO status unlocks).
+  const telegramSessionRef = useRef<TelegramSession | null>(telegramSession);
+  useEffect(() => {
+    telegramSessionRef.current = telegramSession;
+  }, [telegramSession]);
+
   const verifiedInitDataRef = useRef<string>('');
   const verifiedLaunchTokenRef = useRef<string>('');
   useEffect(() => {
@@ -100,28 +105,48 @@ export function useAppAuth({
     const trySignedLaunchToken = async (): Promise<boolean> => {
       const launchToken = getTelegramLaunchTokenFromUrl();
       if (!launchToken || verifiedLaunchTokenRef.current === launchToken) return false;
-      verifiedLaunchTokenRef.current = launchToken;
-      try {
-        const res = await fetch('/api/auth/telegram-launch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token: launchToken }),
-        });
-        const data = await res.json().catch(() => null);
-        if (cancelled) return true;
-        if (res.ok && data?.ok && data?.user) {
-          handleTelegramSession(data.user as TelegramSession);
-          try {
-            const url = new URL(window.location.href);
-            url.searchParams.delete('tgLaunch');
-            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-          } catch {
-            // ignore history errors
+      for (let retry = 0; retry < 2; retry += 1) {
+        try {
+          const res = await fetch('/api/auth/telegram-launch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: launchToken }),
+          });
+          if (res.status >= 500 && retry === 0 && !cancelled) {
+            await new Promise((resolve) => window.setTimeout(resolve, 350));
+            continue;
           }
-          return true;
+          const data = await res.json().catch(() => null);
+          if (cancelled) return true;
+          verifiedLaunchTokenRef.current = launchToken;
+          if (res.ok && data?.ok && data?.user) {
+            const tgUser = data.user as TelegramSession;
+            handleTelegramSession(tgUser);
+            if (tgUser.isPro) {
+              setServerSubStatus({
+                isPremium: true,
+                subscriptionEndDate: tgUser.proExpiresAt ?? null,
+                telegramChatId: tgUser.telegramId,
+                status: 'active',
+              });
+            }
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('tgLaunch');
+              window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+            } catch {
+              // ignore history errors
+            }
+            return true;
+          }
+          return false;
+        } catch {
+          if (retry === 0 && !cancelled) {
+            await new Promise((resolve) => window.setTimeout(resolve, 350));
+            continue;
+          }
+          // fall through to standard initData login
         }
-      } catch {
-        // fall through to standard initData login
       }
       return false;
     };
@@ -412,7 +437,18 @@ export function useAppAuth({
               typeof tgData.subscriptionEndDate === 'number' ? tgData.subscriptionEndDate : null;
             const tgFound = tgData.found === true;
 
-            if (tgFound || !resolvedPayload) {
+            const isExplicitTgRevoke =
+              tgStatus === 'expired' || tgStatus === 'blocked' || tgStatus === 'rejected';
+            const currentTg = telegramSessionRef.current;
+            const hasLocalVerifiedPro = Boolean(
+              currentTg &&
+                currentTg.telegramId === activeTelegramId &&
+                currentTg.verified &&
+                currentTg.isPro &&
+                (currentTg.proExpiresAt === null || currentTg.proExpiresAt > Date.now()),
+            );
+
+            if (tgIsPremium || isExplicitTgRevoke) {
               resolvedPayload = {
                 found: tgFound,
                 isPremium: tgIsPremium,
@@ -420,9 +456,17 @@ export function useAppAuth({
                 telegramChatId: activeTelegramId,
                 status: tgStatus,
               };
+            } else if (!resolvedPayload) {
+              resolvedPayload = {
+                found: tgFound,
+                isPremium: hasLocalVerifiedPro,
+                subscriptionEndDate: hasLocalVerifiedPro ? (currentTg?.proExpiresAt ?? null) : tgEndDate,
+                telegramChatId: activeTelegramId,
+                status: hasLocalVerifiedPro ? 'active' : tgStatus,
+              };
             }
 
-            if (tgFound || tgStatus === 'expired' || tgStatus === 'blocked' || tgStatus === 'rejected') {
+            if (tgIsPremium || isExplicitTgRevoke) {
               setTelegramSession((prev) => {
                 if (!prev || prev.telegramId !== activeTelegramId) return prev;
                 const nextPlan: 'pro' | 'start' = tgIsPremium ? 'pro' : 'start';

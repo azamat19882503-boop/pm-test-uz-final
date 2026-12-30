@@ -203,6 +203,7 @@ export async function handleTelegramSubWebhookUpdate(
             ? buildTelegramWebAppLaunchUrl(webAppUrl, tgId, currentSub?.expiresAt ?? null, {
                 proGrant: true,
                 displayName: fullName,
+                botToken: subToken,
               })
             : webAppUrl;
           await callTelegramApi(subToken, 'sendMessage', {
@@ -370,6 +371,7 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
             {
               proGrant: hasActiveSub,
               displayName: fromName,
+              botToken: adminToken,
             },
           )
         : webAppUrl;
