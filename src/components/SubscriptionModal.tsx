@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   CreditCard,
   Crown,
@@ -222,6 +224,7 @@ export function SubscriptionModal({
   const [promoBusy, setPromoBusy] = useState(false);
   const [promoError, setPromoError] = useState('');
   const [appliedPromo, setAppliedPromo] = useState<AppliedPromo | null>(null);
+  const [manualOpen, setManualOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -230,6 +233,7 @@ export function SubscriptionModal({
     setErrorMsg('');
     setSubmittedRef(null);
     setPromoError('');
+    setManualOpen(false);
     setFullName((prev) => prev || userProfile?.displayName || '');
 
     let cancelled = false;
@@ -474,6 +478,9 @@ export function SubscriptionModal({
     setSubmittedRef(null);
   };
 
+  const featureTitle = featureInfo?.title?.trim() || '';
+  const featureBenefit = featureInfo?.benefit?.trim() || '';
+
   return (
     <div
       className="fixed inset-0 z-50 bg-[#0F2140]/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
@@ -483,21 +490,21 @@ export function SubscriptionModal({
       aria-labelledby="subscription-modal-title"
     >
       <div
-        className="bg-white rounded-3xl max-w-2xl w-full max-h-[92vh] overflow-y-auto shadow-[0_32px_64px_-20px_rgba(15,33,64,0.48)] border border-[#D6E4F7]"
+        className="bg-white rounded-3xl max-w-xl w-full max-h-[92vh] overflow-y-auto shadow-[0_32px_64px_-20px_rgba(15,33,64,0.48)] border border-[#D6E4F7]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="surface-championship text-white p-5 sm:p-7 flex items-start justify-between gap-4 rounded-t-3xl">
-          <div className="space-y-1.5">
+        <div className="surface-championship text-white p-5 sm:p-6 flex items-start justify-between gap-4 rounded-t-3xl">
+          <div className="space-y-1">
             <p className="text-xs font-bold text-[#FCD34D] flex items-center gap-1.5">
               <Crown className="w-4 h-4" />
-              <span>Tariflar va Obuna</span>
+              <span>PRO obuna</span>
             </p>
             <h3 id="subscription-modal-title" className="font-display text-xl sm:text-2xl font-extrabold leading-tight">
-              PM-Ustoz PRO obunasini rasmiylashtirish
+              Obunani faollashtirish
             </h3>
             <p className="text-xs sm:text-sm text-slate-200">
-              Barcha {totalQuestions} ta savol, Shaxsiy Repetitor va yakshanba sinovlari tasdiqlangach avtomatik ochiladi.
+              Barcha {totalQuestions} ta savol, sinov imtihonlari va tushuntirishlar ochiladi.
             </p>
           </div>
           <button
@@ -520,7 +527,7 @@ export function SubscriptionModal({
                 Chekingiz qabul qilindi!
               </h4>
               <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
-                Admin to‘lovni tekshirgach, <strong>{submittedRef.planLabel}</strong> obunangizni 1 tugma bilan faollashtiradi ({submittedRef.days} kun muddat bilan).
+                Admin to‘lovni tekshirgach, <strong>{submittedRef.planLabel}</strong> obunangizni faollashtiradi ({submittedRef.days} kun muddat bilan).
               </p>
             </div>
             <div className="rounded-2xl bg-[#F4F7FC] border border-[#DDE6F2] p-4 max-w-md mx-auto text-left text-xs sm:text-sm space-y-1.5">
@@ -571,398 +578,422 @@ export function SubscriptionModal({
             </div>
           </div>
         ) : (
-          <div className="p-5 sm:p-7 space-y-6">
-            {featureInfo && (
-              <div className="rounded-2xl bg-gradient-to-br from-[#FFFBEB] via-white to-[#EFF6FF] border-[1.5px] border-[#FCD34D] p-4 sm:p-5 space-y-3">
-                <div className="space-y-1">
-                  <div className="text-xs font-extrabold text-[#92400E] uppercase tracking-wider flex items-center gap-1.5">
-                    <Crown className="w-3.5 h-3.5 text-[#D97706]" />
-                    <span>{featureInfo.title} — Premium bo‘lim</span>
-                  </div>
-                  <p className="text-sm text-[#0F2140] leading-relaxed font-medium">
-                    {featureInfo.benefit}
-                  </p>
+          <div className="p-5 sm:p-6 space-y-5">
+            {(featureTitle || featureBenefit) && (
+              <div className="rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] px-4 py-3 flex items-start gap-2.5">
+                <Crown className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                <div className="text-xs sm:text-sm text-[#0F2140] leading-snug">
+                  {featureTitle && (
+                    <span className="font-extrabold text-[#92400E] mr-1">{featureTitle}:</span>
+                  )}
+                  <span className="text-[#451A03]">
+                    {featureBenefit || 'Bu bo‘lim PRO obunachilar uchun ochiladi.'}
+                  </span>
                 </div>
-                <a
-                  href={telegramPayUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn-primary-soft w-full h-11 px-4 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Send className="w-4 h-4 shrink-0" />
-                  <span>Telegram bot orqali 1 daqiqada faollashtirish</span>
-                  <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
-                </a>
               </div>
             )}
 
             {/* Step 1: Select plan */}
             <div className="space-y-2.5">
-              <p className="text-xs font-bold text-[#0F2140] uppercase tracking-wider">
+              <div className="text-xs font-bold text-[#0F2140] uppercase tracking-wider">
                 1. Tarifni tanlang
-              </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {plans.map((plan) => {
                   const active = selectedPlan === plan.id;
-                  const planTgUrl = buildTelegramSubUrl(plan.id);
+                  const shortPlanTitle =
+                    plan.id === '30d' ? '1 oylik' : plan.id === '90d' ? '3 oylik' : '6 oylik';
+                  const shortMonthly =
+                    plan.id === '30d'
+                      ? 'Oyiga 49 000 so‘m'
+                      : plan.id === '90d'
+                        ? 'Oyiga ~39 700 so‘m'
+                        : 'Oyiga ~33 200 so‘m';
+
                   return (
-                    <div
+                    <button
                       key={plan.id}
-                      className={`p-3.5 rounded-2xl border-[1.5px] transition-all flex flex-col justify-between gap-3 ${
+                      type="button"
+                      onClick={() => setSelectedPlan(plan.id)}
+                      className={`relative p-3.5 rounded-2xl border-2 text-left transition-all cursor-pointer flex flex-col gap-1.5 ${
                         active
                           ? 'bg-[#EFF6FF] border-[#2563EB] shadow-[0_8px_18px_-12px_rgba(37,99,235,0.55)]'
-                          : 'bg-[#F8FAFD] border-[#DDE6F2] hover:border-[#93C5FD]'
+                          : 'bg-[#F8FAFD] border-[#E2EAF5] hover:border-[#93C5FD]'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedPlan(plan.id)}
-                        className="text-left flex flex-col gap-2 cursor-pointer"
-                      >
-                        <div>
-                          <div className="flex items-start justify-between gap-1.5">
-                            <span className="text-xs font-bold text-[#0F2140] leading-snug">
-                              {plan.label}
-                            </span>
-                            {plan.badge && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                                  plan.highlighted
-                                    ? 'bg-[#2563EB] text-white'
-                                    : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {plan.badge}
-                              </span>
-                            )}
-                          </div>
-                          <div className="font-mono text-base font-extrabold text-[#1D4ED8] mt-1 tabular-nums">
-                            {formatUzs(plan.priceUzs)}
-                          </div>
-                          <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
-                            {plan.shortLabel} · {plan.monthlyEquivalent}
-                          </div>
-                        </div>
-                        <ul className="space-y-1 pt-2 border-t border-[#E2EAF5] text-[11px] text-slate-600">
-                          {plan.benefits.slice(0, 2).map((b) => (
-                            <li key={b} className="flex items-start gap-1.5 leading-snug">
-                              <Check className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
-                              <span>{b}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold text-[#0F2140]">
+                          {shortPlanTitle}
+                        </span>
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                            active
+                              ? 'bg-[#2563EB] text-white'
+                              : 'border-2 border-[#CBD5E1] bg-white'
+                          }`}
+                        >
+                          {active && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                      </div>
 
-                      <a
-                        href={planTgUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`w-full py-2 px-2.5 rounded-xl text-[11.5px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                          plan.highlighted
-                            ? 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white'
-                            : 'bg-white hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE]'
-                        }`}
-                      >
-                        <Send className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">Telegram bot orqali faollashtirish</span>
-                      </a>
-                    </div>
+                      <div className="font-mono text-lg font-extrabold text-[#1D4ED8] tabular-nums leading-tight">
+                        {formatUzs(plan.priceUzs)}
+                      </div>
+
+                      <div className="text-[11px] font-medium text-slate-500">
+                        {plan.shortLabel} · {shortMonthly}
+                      </div>
+
+                      {plan.badge && (
+                        <span
+                          className={`mt-1 inline-flex w-fit px-2 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap ${
+                            plan.highlighted
+                              ? 'bg-[#2563EB] text-white'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {plan.badge}
+                        </span>
+                      )}
+                    </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Step 2: Payment card / Student ID */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-2xl bg-[#F8FAFD] border border-[#DDE6F2] p-4 space-y-2">
-                <div className="text-[11px] font-bold text-[#0F2140] uppercase tracking-wider flex items-center gap-1.5">
-                  <CreditCard className="w-3.5 h-3.5 text-[#2563EB]" />
-                  <span>2. To‘lov ma’lumotlari</span>
-                </div>
-                {config.cardNumber ? (
-                  <>
-                    <div className="font-mono text-base font-extrabold text-[#0F2140] tracking-wider tabular-nums">
-                      {config.cardNumber}
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-slate-600 truncate">
-                        {config.cardHolder || 'Nishanov Azamat'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyValue(config.cardNumber.replace(/\s+/g, ''), 'card')}
-                        className="h-7 px-2.5 rounded-lg bg-white border border-[#CBD5E1] text-[11px] font-bold text-[#1D4ED8] inline-flex items-center gap-1 shrink-0 cursor-pointer hover:bg-[#EFF6FF]"
-                      >
-                        {copiedKey === 'card' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedKey === 'card' ? 'Nusxalandi' : 'Nusxalash'}</span>
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      To‘lov summasi:{' '}
-                      {appliedPromo && (
-                        <span className="line-through text-slate-400 mr-1.5">
-                          {formatUzs(activePlan.priceUzs)}
-                        </span>
-                      )}
-                      <strong className={appliedPromo ? 'text-emerald-700' : 'text-[#0F2140]'}>
-                        {formatUzs(finalPriceUzs)}
-                      </strong>
-                    </p>
-                  </>
-                ) : (
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    Karta raqamini pastdagi <strong>{telegramDisplay}</strong> tugmasi orqali 1 klikda oling. To‘lov summasi:{' '}
-                    {appliedPromo && (
-                      <span className="line-through text-slate-400 mr-1">
-                        {formatUzs(activePlan.priceUzs)}
-                      </span>
-                    )}
-                    <strong className={appliedPromo ? 'text-emerald-700' : 'text-[#0F2140]'}>
-                      {formatUzs(finalPriceUzs)}
-                    </strong>.
-                  </p>
-                )}
-              </div>
-
-              <div className="rounded-2xl bg-gradient-to-br from-[#EFF6FF] to-[#E0F2FE] border border-[#93C5FD] p-4 flex flex-col justify-between gap-2">
-                <div>
-                  <div className="text-[11px] font-bold text-[#1D4ED8] uppercase tracking-wider">
-                    O‘quvchi profil ID kodi
-                  </div>
-                  <div className="font-mono text-2xl font-extrabold text-[#0F2140] tracking-widest tabular-nums mt-0.5">
-                    {telegramCode}
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => copyValue(telegramCode, 'code')}
-                    className="h-7 px-2.5 rounded-lg bg-white border border-[#93C5FD] text-[11px] font-bold text-[#1D4ED8] inline-flex items-center gap-1 cursor-pointer hover:bg-[#EFF6FF]"
-                  >
-                    {copiedKey === 'code' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedKey === 'code' ? 'Nusxalandi' : 'ID nusxalash'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => copyValue(paymentMessage, 'msg')}
-                    className="h-7 px-2.5 rounded-lg bg-white border border-[#CBD5E1] text-[11px] font-bold text-slate-700 inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50"
-                  >
-                    {copiedKey === 'msg' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedKey === 'msg' ? 'Nusxalandi' : 'Xabar matni'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Step 3: Upload receipt form */}
-            <div className="rounded-2xl border border-[#DCE6F5] bg-white p-4 sm:p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-[#0F2140] uppercase tracking-wider flex items-center gap-1.5">
-                  <Upload className="w-3.5 h-3.5 text-[#059669]" />
-                  <span>3. To‘lov chekini yuklang</span>
-                </p>
-                <span className="text-[11px] font-semibold text-slate-500">
-                  {activePlan.label} · {activePlan.shortLabel}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block text-[11.5px] font-semibold text-slate-700">
-                  O‘quvchi yoki ota-ona ismi *
-                  <input
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Masalan: Azizbek Karimov"
-                    maxLength={80}
-                    className="mt-1 w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#0F2140] focus:outline-none focus:border-[#2563EB]"
-                  />
-                </label>
-                <label className="block text-[11.5px] font-semibold text-slate-700">
-                  Telegram @username yoki telefon
-                  <input
-                    type="text"
-                    value={contact}
-                    onChange={(e) => setContact(e.target.value)}
-                    placeholder="@ism yoki +998 90 ..."
-                    maxLength={64}
-                    className="mt-1 w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#0F2140] focus:outline-none focus:border-[#2563EB]"
-                  />
-                </label>
-              </div>
-
-              {/* Screenshot uploader */}
-              <div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-                {receiptDataUrl ? (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 flex items-center gap-3">
-                    <img
-                      src={receiptDataUrl}
-                      alt="Yuklangan to‘lov cheki"
-                      className="w-16 h-16 rounded-lg object-cover border border-emerald-200 bg-white shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-emerald-900 truncate">
-                        {receiptFileName || 'Chek rasmi yuklandi'}
-                      </p>
-                      <p className="text-[11px] text-emerald-700 mt-0.5">
-                        Skrinshot siqildi va yuborishga tayyor.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReceiptDataUrl('');
-                        setReceiptFileName('');
-                      }}
-                      className="h-8 w-8 rounded-lg bg-white border border-emerald-200 text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0 cursor-pointer"
-                      aria-label="Chek rasmini olib tashlash"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={compressing}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-full rounded-xl border-2 border-dashed border-[#BFDBFE] bg-[#F8FAFD] hover:bg-[#EFF6FF] hover:border-[#60A5FA] transition-colors p-4 flex flex-col sm:flex-row items-center justify-center gap-2.5 text-center sm:text-left cursor-pointer disabled:opacity-60"
-                  >
-                    {compressing ? (
-                      <Loader2 className="w-5 h-5 text-[#2563EB] animate-spin shrink-0" />
-                    ) : (
-                      <ImagePlus className="w-5 h-5 text-[#2563EB] shrink-0" />
-                    )}
-                    <div>
-                      <div className="text-xs sm:text-sm font-bold text-[#0F2140]">
-                        {compressing ? 'Rasm tayyorlanmoqda...' : 'To‘lov cheki skrinshotini tanlang'}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        JPG, PNG yoki WebP · avtomatik ravishda ixchamlashtiriladi
-                      </div>
-                    </div>
-                  </button>
-                )}
-              </div>
-
-              <label className="block text-[11.5px] font-semibold text-slate-700">
-                Qo‘shimcha izoh (ixtiyoriy)
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Masalan: Click orqali soat 14:25 da to‘ladim"
-                  maxLength={240}
-                  className="mt-1 w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#0F2140] focus:outline-none focus:border-[#2563EB]"
-                />
-              </label>
-
-              {config.discountAvailable && (
-                <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-3 space-y-2">
-                  <div className="text-[11.5px] font-semibold text-[#0F2140] flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5 text-[#2563EB]" />
-                    <span>Chegirma promo kodi (ixtiyoriy)</span>
-                  </div>
-                  {appliedPromo ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs">
-                      <div className="text-emerald-900">
-                        <strong className="font-mono">{appliedPromo.code}</strong> qo‘llandi:{' '}
-                        <strong>-{appliedPromo.percent}%</strong> ({formatUzs(effectiveDiscountUzs)} tejaldi)
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAppliedPromo(null);
-                          setPromoInput('');
-                          setPromoError('');
-                        }}
-                        className="text-emerald-700 hover:text-emerald-900 font-bold cursor-pointer px-1"
-                        aria-label="Promo kodni olib tashlash"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={promoInput}
-                        onChange={(e) => {
-                          setPromoInput(e.target.value.toUpperCase());
-                          if (promoError) setPromoError('');
-                        }}
-                        placeholder="Promo kodni kiriting"
-                        maxLength={24}
-                        className="flex-1 h-9 px-3 rounded-lg border border-[#CBD5E1] bg-white font-mono text-xs text-[#0F1E3A] uppercase focus:outline-none focus:border-[#2563EB]"
-                      />
-                      <button
-                        type="button"
-                        disabled={promoBusy || !promoInput.trim()}
-                        onClick={() => void handleApplyPromo()}
-                        className="h-9 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
-                      >
-                        {promoBusy ? 'Tekshirilmoqda...' : 'Qo‘llash'}
-                      </button>
-                    </div>
-                  )}
-                  {promoError && (
-                    <p className="text-[11px] font-semibold text-red-700">{promoError}</p>
-                  )}
-                </div>
-              )}
-
-              {errorMsg && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
-                  {errorMsg}
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={handleSubmitReceipt}
-                disabled={submitting || compressing}
-                className="w-full h-11 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                <span>
-                  {submitting
-                    ? 'Yuborilmoqda...'
-                    : `Chekni yuborish (${activePlan.label} — ${formatUzs(finalPriceUzs)})`}
-                </span>
-              </button>
-            </div>
-
-            {/* Alternative: 1-click Telegram */}
-            <div className="flex flex-col sm:flex-row gap-2.5">
+            {/* Step 2: ONE clear primary Telegram CTA */}
+            <div className="space-y-3">
               <a
                 href={telegramPayUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 btn-primary-soft h-11 px-4 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                className="btn-primary-soft w-full h-13 px-5 rounded-2xl text-sm sm:text-base font-extrabold inline-flex items-center justify-center gap-2.5 shadow-[0_14px_28px_-14px_rgba(37,99,235,0.7)] cursor-pointer"
               >
-                <Send className="w-4 h-4 shrink-0" />
-                <span>Telegram ({telegramDisplay}) orqali 1 tugma bilan yozish</span>
-                <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                <Send className="w-5 h-5 shrink-0" />
+                <span>
+                  Telegram botda obuna bo‘lish — {formatUzs(finalPriceUzs)}
+                </span>
+                <ExternalLink className="w-4 h-4 opacity-80 shrink-0" />
               </a>
+
+              <div className="grid grid-cols-3 gap-2 rounded-2xl bg-[#F4F7FC] border border-[#E2EAF5] p-3 text-center">
+                <div>
+                  <div className="w-6 h-6 rounded-full bg-[#2563EB] text-white text-[11px] font-extrabold inline-flex items-center justify-center">
+                    1
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#0F2140] mt-1 leading-tight">
+                    Tarifni tanlang
+                  </div>
+                </div>
+                <div>
+                  <div className="w-6 h-6 rounded-full bg-[#2563EB] text-white text-[11px] font-extrabold inline-flex items-center justify-center">
+                    2
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#0F2140] mt-1 leading-tight">
+                    Botda to‘lov qiling
+                  </div>
+                </div>
+                <div>
+                  <div className="w-6 h-6 rounded-full bg-[#059669] text-white text-[11px] font-extrabold inline-flex items-center justify-center">
+                    3
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#0F2140] mt-1 leading-tight">
+                    Chek yuboring, ochiladi
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11.5px] font-medium text-slate-600">
+                <span className="inline-flex items-center gap-1">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  Barcha savollar
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  Sinov imtihonlari
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  Shaxsiy Repetitor
+                </span>
+              </div>
+            </div>
+
+            {/* Optional collapsible fallback: Pay on site & upload receipt */}
+            <div className="rounded-2xl border border-[#E2EAF5] bg-[#F8FAFD] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setManualOpen((prev) => !prev)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#EFF6FF]/60 transition-colors cursor-pointer"
+                aria-expanded={manualOpen}
+              >
+                <span className="text-xs font-bold text-[#334155] flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-[#2563EB] shrink-0" />
+                  <span>Telegram bo‘lmasa: karta raqami va saytda chek yuklash</span>
+                </span>
+                {manualOpen ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                )}
+              </button>
+
+              {manualOpen && (
+                <div className="border-t border-[#E2EAF5] bg-white p-4 space-y-4">
+                  {/* Card details */}
+                  <div className="rounded-xl bg-[#F8FAFD] border border-[#DCE6F5] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[#0F2140] uppercase tracking-wider">
+                        To‘lov kartasi
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        {appliedPromo && (
+                          <span className="line-through text-slate-400 mr-1">
+                            {formatUzs(activePlan.priceUzs)}
+                          </span>
+                        )}
+                        <strong className={appliedPromo ? 'text-emerald-700' : 'text-[#1D4ED8]'}>
+                          {formatUzs(finalPriceUzs)}
+                        </strong>
+                      </span>
+                    </div>
+                    {config.cardNumber ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-mono text-base font-extrabold text-[#0F2140] tracking-wider tabular-nums">
+                            {config.cardNumber}
+                          </div>
+                          {config.cardHolder && (
+                            <div className="text-xs text-slate-600">{config.cardHolder}</div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => copyValue(config.cardNumber.replace(/\s+/g, ''), 'card')}
+                          className="h-8 px-3 rounded-lg bg-white border border-[#CBD5E1] text-xs font-bold text-[#1D4ED8] inline-flex items-center gap-1.5 shrink-0 cursor-pointer hover:bg-[#EFF6FF]"
+                        >
+                          {copiedKey === 'card' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedKey === 'card' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-600">
+                        Karta raqamini olish uchun yuqoridagi <strong>{telegramDisplay}</strong> tugmasidan foydalaning.
+                      </p>
+                    )}
+
+                    {/* Compact student ID row */}
+                    <div className="pt-2 border-t border-[#E2EAF5] flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                      <span className="text-slate-500">
+                        Profil ID: <strong className="font-mono text-[#0F2140]">{telegramCode}</strong>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => copyValue(telegramCode, 'code')}
+                          className="text-[#1D4ED8] hover:underline font-semibold cursor-pointer"
+                        >
+                          {copiedKey === 'code' ? 'Nusxalandi' : 'ID nusxalash'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => copyValue(paymentMessage, 'msg')}
+                          className="text-slate-600 hover:underline font-semibold cursor-pointer"
+                        >
+                          {copiedKey === 'msg' ? 'Nusxalandi' : 'Xabar matni'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Form inputs */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="block text-[11.5px] font-semibold text-slate-700">
+                      O‘quvchi yoki ota-ona ismi *
+                      <input
+                        type="text"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder="Masalan: Azizbek Karimov"
+                        maxLength={80}
+                        className="mt-1 w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#0F2140] focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </label>
+                    <label className="block text-[11.5px] font-semibold text-slate-700">
+                      Telefon yoki @username
+                      <input
+                        type="text"
+                        value={contact}
+                        onChange={(e) => setContact(e.target.value)}
+                        placeholder="+998 90 ... yoki @ism"
+                        maxLength={64}
+                        className="mt-1 w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#0F2140] focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Screenshot uploader */}
+                  <div>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleFileChange}
+                      className="hidden"
+                    />
+                    {receiptDataUrl ? (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 flex items-center gap-3">
+                        <img
+                          src={receiptDataUrl}
+                          alt="Yuklangan to‘lov cheki"
+                          className="w-14 h-14 rounded-lg object-cover border border-emerald-200 bg-white shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-emerald-900 truncate">
+                            {receiptFileName || 'Chek rasmi yuklandi'}
+                          </p>
+                          <p className="text-[11px] text-emerald-700 mt-0.5">
+                            Yuborishga tayyor.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReceiptDataUrl('');
+                            setReceiptFileName('');
+                          }}
+                          className="h-8 w-8 rounded-lg bg-white border border-emerald-200 text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0 cursor-pointer"
+                          aria-label="Chek rasmini olib tashlash"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={compressing}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="w-full rounded-xl border-2 border-dashed border-[#BFDBFE] bg-[#F8FAFD] hover:bg-[#EFF6FF] hover:border-[#60A5FA] transition-colors p-3.5 flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                      >
+                        {compressing ? (
+                          <Loader2 className="w-5 h-5 text-[#2563EB] animate-spin shrink-0" />
+                        ) : (
+                          <ImagePlus className="w-5 h-5 text-[#2563EB] shrink-0" />
+                        )}
+                        <span className="text-xs sm:text-sm font-bold text-[#0F2140]">
+                          {compressing ? 'Rasm tayyorlanmoqda...' : 'Chek skrinshotini tanlash (JPG, PNG)'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <label className="block text-[11.5px] font-semibold text-slate-700">
+                    Izoh (ixtiyoriy)
+                    <input
+                      type="text"
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder="Masalan: Click orqali to‘ladim"
+                      maxLength={240}
+                      className="mt-1 w-full h-10 px-3 rounded-xl border border-[#CBD5E1] text-sm text-[#0F2140] focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </label>
+
+                  {config.discountAvailable && (
+                    <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-3 space-y-2">
+                      <div className="text-[11.5px] font-semibold text-[#0F2140] flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 text-[#2563EB]" />
+                        <span>Promo kod (ixtiyoriy)</span>
+                      </div>
+                      {appliedPromo ? (
+                        <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs">
+                          <div className="text-emerald-900">
+                            <strong className="font-mono">{appliedPromo.code}</strong>:{' '}
+                            <strong>-{appliedPromo.percent}%</strong> ({formatUzs(effectiveDiscountUzs)} tejaldi)
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAppliedPromo(null);
+                              setPromoInput('');
+                              setPromoError('');
+                            }}
+                            className="text-emerald-700 hover:text-emerald-900 font-bold cursor-pointer px-1"
+                            aria-label="Promo kodni olib tashlash"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={promoInput}
+                            onChange={(e) => {
+                              setPromoInput(e.target.value.toUpperCase());
+                              if (promoError) setPromoError('');
+                            }}
+                            placeholder="Promo kod"
+                            maxLength={24}
+                            className="flex-1 h-9 px-3 rounded-lg border border-[#CBD5E1] bg-white font-mono text-xs text-[#0F1E3A] uppercase focus:outline-none focus:border-[#2563EB]"
+                          />
+                          <button
+                            type="button"
+                            disabled={promoBusy || !promoInput.trim()}
+                            onClick={() => void handleApplyPromo()}
+                            className="h-9 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            {promoBusy ? '...' : 'Qo‘llash'}
+                          </button>
+                        </div>
+                      )}
+                      {promoError && (
+                        <p className="text-[11px] font-semibold text-red-700">{promoError}</p>
+                      )}
+                    </div>
+                  )}
+
+                  {errorMsg && (
+                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
+                      {errorMsg}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSubmitReceipt}
+                    disabled={submitting || compressing}
+                    className="w-full h-11 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                    <span>
+                      {submitting
+                        ? 'Yuborilmoqda...'
+                        : `Chekni yuborish — ${formatUzs(finalPriceUzs)}`}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Tasdiqlangach barcha bo‘limlar darhol ochiladi.</span>
+              </p>
               <button
                 type="button"
                 onClick={onClose}
-                className="h-11 px-5 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-sm font-bold text-slate-700 cursor-pointer"
+                className="h-9 px-4 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-xs font-bold text-slate-700 shrink-0 cursor-pointer"
               >
                 Yopish
               </button>
             </div>
-
-            <p className="text-[11px] text-slate-500 text-center flex items-center justify-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Chek tekshirilishi bilan 30 / 90 / 180 kun muddat avtomatik faollashtiriladi.</span>
-            </p>
           </div>
         )}
       </div>

@@ -9,6 +9,19 @@ export const PLAN_LABELS: Record<SubPlan, string> = {
   unlimited: 'Cheksiz (maxsus)',
 };
 
+export const SHORT_PLAN_LABELS: Record<SubPlan, string> = {
+  '1d': '1 kun — 5 000 so‘m',
+  '30d': '1 oy — 49 000 so‘m',
+  '90d': '3 oy — 119 000 so‘m',
+  '180d': '6 oy — 199 000 so‘m',
+  '365d': '1 yil — 299 000 so‘m',
+  unlimited: 'Cheksiz',
+};
+
+export function shortPlanLabel(plan: SubPlan): string {
+  return SHORT_PLAN_LABELS[plan] || PLAN_LABELS[plan] || plan;
+}
+
 export const PLAN_DAYS_MAP: Record<SubPlan, number | null> = {
   '1d': 1,
   '30d': 30,
@@ -20,7 +33,7 @@ export const PLAN_DAYS_MAP: Record<SubPlan, number | null> = {
 
 export function planActivateLabel(plan: SubPlan): string {
   const days = PLAN_DAYS_MAP[plan];
-  return days === null ? 'Faollashtirish (cheksiz)' : `Faollashtirish (${days} kun)`;
+  return days === null ? 'Faollashtirish' : `Tasdiqlash (${days} kun)`;
 }
 
 export function remainingLabel(sub: TelegramSubscriberItem): string {
