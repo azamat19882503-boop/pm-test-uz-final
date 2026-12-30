@@ -21,6 +21,7 @@ import {
 } from '../shared.js';
 import { extractBearerToken, verifyFirebaseIdToken } from '../firebaseToken.js';
 import { getDefaultSiteUrl } from '../platformConfig.js';
+import { buildTelegramWebAppLaunchUrl } from './authHelpers.js';
 
 const SHORT_CALLBACK_KEYS = new Map<string, string>();
 export const DEFAULT_WEB_APP_URL = getDefaultSiteUrl();
@@ -260,23 +261,6 @@ export async function resetChatMenuButtonToDefault(botToken: string, chatId: str
   await callTelegramApi(botToken, 'setChatMenuButton', {
     chat_id: chatId,
     menu_button: { type: 'default' },
-  }).catch(() => undefined);
-}
-
-export async function enableChatWebAppMenuButton(
-  botToken: string,
-  chatId: string,
-  webAppUrl?: string,
-): Promise<void> {
-  if (!botToken || !/^\d{5,20}$/.test(chatId)) return;
-  const targetUrl = (webAppUrl || '').trim() || resolveWebAppUrl();
-  await callTelegramApi(botToken, 'setChatMenuButton', {
-    chat_id: chatId,
-    menu_button: {
-      type: 'web_app',
-      text: 'Testlarni ochish',
-      web_app: { url: targetUrl },
-    },
   }).catch(() => undefined);
 }
 
@@ -602,8 +586,8 @@ export async function activateApprovedSubscription(
   flushPersistAdminState();
 
   if (botToken && tgId) {
-    const targetUrl = resolveWebAppUrl();
-    await enableChatWebAppMenuButton(botToken, tgId, targetUrl);
+    const targetUrl = buildTelegramWebAppLaunchUrl(resolveWebAppUrl(), tgId, subscriptionEndDate);
+    await resetChatMenuButtonToDefault(botToken, tgId);
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
       text: `Tabriklaymiz! Obunangiz muvaffaqiyatli faollashtirildi. Saytga kirib barcha testlardan foydalanishingiz mumkin!\n\nAmal qilish muddati: ${formatDateUz(subscriptionEndDate)} gacha.`,

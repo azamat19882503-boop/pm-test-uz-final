@@ -183,6 +183,85 @@ export function verifyTelegramWebAppInitData(
   }
 }
 
+export function createTelegramLaunchToken(
+  telegramId: string,
+  expiresAt: number | null,
+  botTokens: string[] = getConfiguredTelegramTokens(),
+): string {
+  const tgId = String(telegramId || '').replace(/[^\d]/g, '');
+  if (!/^\d{5,20}$/.test(tgId) || botTokens.length === 0) return '';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const maxExpSec = nowSec + 90 * 86400;
+  const subExpSec =
+    typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > Date.now()
+      ? Math.ceil(expiresAt / 1000)
+      : maxExpSec;
+  const exp = Math.min(maxExpSec, Math.max(nowSec + 3600, subExpSec));
+  const payloadB64 = Buffer.from(JSON.stringify({ tgId, iat: nowSec, exp }), 'utf8').toString('base64url');
+  const secretKey = crypto.createHmac('sha256', 'TgLaunchToken').update(botTokens[0]).digest();
+  const sigHex = crypto.createHmac('sha256', secretKey).update(payloadB64).digest('hex');
+  return `${payloadB64}.${sigHex}`;
+}
+
+export function buildTelegramWebAppLaunchUrl(
+  baseUrl: string,
+  telegramId: string,
+  expiresAt: number | null,
+): string {
+  const token = createTelegramLaunchToken(telegramId, expiresAt);
+  if (!token) return baseUrl;
+  try {
+    const u = new URL(baseUrl);
+    u.searchParams.set('tgLaunch', token);
+    return u.toString();
+  } catch {
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${sep}tgLaunch=${encodeURIComponent(token)}`;
+  }
+}
+
+export function verifyTelegramLaunchToken(
+  rawToken: string,
+  botTokens: string[],
+): { telegramId: string } | null {
+  if (!rawToken || rawToken.length > 512 || botTokens.length === 0) return null;
+  const dotIdx = rawToken.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payloadB64 = rawToken.slice(0, dotIdx).trim();
+  const sigHex = rawToken.slice(dotIdx + 1).trim().toLowerCase();
+  if (!/^[A-Za-z0-9_-]{10,256}$/.test(payloadB64) || !/^[a-f0-9]{64}$/.test(sigHex)) {
+    return null;
+  }
+
+  const providedSig = Buffer.from(sigHex, 'hex');
+  let valid = false;
+  for (const token of botTokens) {
+    const secretKey = crypto.createHmac('sha256', 'TgLaunchToken').update(token).digest();
+    const expectedSig = crypto.createHmac('sha256', secretKey).update(payloadB64).digest();
+    if (providedSig.length === expectedSig.length && crypto.timingSafeEqual(providedSig, expectedSig)) {
+      valid = true;
+      break;
+    }
+  }
+  if (!valid) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      tgId?: unknown;
+      exp?: unknown;
+    };
+    const tgId = String(parsed.tgId ?? '').replace(/[^\d]/g, '');
+    const exp = Number(parsed.exp ?? 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!/^\d{5,20}$/.test(tgId) || !Number.isFinite(exp) || exp <= nowSec) {
+      return null;
+    }
+    return { telegramId: tgId };
+  } catch {
+    return null;
+  }
+}
+
 export function buildTelegramSessionPayload(user: VerifiedTelegramUser, state: AdminOperationalState) {
   syncExpiredSubscribers(state);
   const now = Date.now();
@@ -282,6 +361,44 @@ export function registerTelegramAuthRoutes(app: Express): void {
     }
     const state = loadAdminState();
     const sessionUser = buildTelegramSessionPayload(verified, state);
+    return res.json({ ok: true, user: sessionUser });
+  });
+
+  // Signed launch link login for "🚀 Testlarni boshlash" button in Telegram bot
+  app.use(
+    '/api/auth/telegram-launch',
+    createRateLimiter(25, 60_000, 'Juda ko‘p kirish so‘rovi. Birozdan keyin qayta urinib ko‘ring.'),
+  );
+  app.post('/api/auth/telegram-launch', (req: Request, res: Response) => {
+    const botTokens = getConfiguredTelegramTokens();
+    if (botTokens.length === 0) {
+      return res.status(503).json({
+        ok: false,
+        configured: false,
+        error: 'Telegram bot token serverda sozlanmagan.',
+      });
+    }
+    const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const verified = verifyTelegramLaunchToken(rawToken, botTokens);
+    if (!verified) {
+      return res.status(401).json({
+        ok: false,
+        error: 'Kirish havolasi eskirgan yoki noto‘g‘ri.',
+      });
+    }
+    const state = loadAdminState();
+    syncExpiredSubscribers(state);
+    const sub = state.subscribers[verified.telegramId];
+    const displayName =
+      sanitizeString(sub?.fullName || '', 80) || `O‘quvchi ${verified.telegramId.slice(-4)}`;
+    const sessionUser = buildTelegramSessionPayload(
+      {
+        telegramId: verified.telegramId,
+        displayName,
+        username: sanitizeString(sub?.username || '', 40),
+      },
+      state,
+    );
     return res.json({ ok: true, user: sessionUser });
   });
 

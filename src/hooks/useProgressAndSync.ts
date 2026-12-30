@@ -810,10 +810,31 @@ export function useProgressAndSync({
     }
 
     if (!telegramSession) return null;
-    const isProActive = Boolean(
-      telegramSession.isPro &&
-        (telegramSession.proExpiresAt === null || telegramSession.proExpiresAt > Date.now()),
+    const nowMs = Date.now();
+    const matchesServerTg =
+      serverSubStatus && serverSubStatus.telegramChatId === telegramSession.telegramId;
+    const serverDeniedTg = Boolean(
+      matchesServerTg &&
+        (serverSubStatus?.status === 'rejected' || serverSubStatus?.status === 'blocked'),
     );
+    const serverActiveTg = Boolean(
+      matchesServerTg &&
+        !serverDeniedTg &&
+        serverSubStatus?.isPremium &&
+        (serverSubStatus.subscriptionEndDate === null ||
+          serverSubStatus.subscriptionEndDate > nowMs),
+    );
+    const localTgProActive = Boolean(
+      !serverDeniedTg &&
+        telegramSession.isPro &&
+        (telegramSession.proExpiresAt === null || telegramSession.proExpiresAt > nowMs),
+    );
+    const isProActive = serverActiveTg || localTgProActive;
+    const effectiveEndDate = serverActiveTg
+      ? (serverSubStatus?.subscriptionEndDate ?? null)
+      : localTgProActive
+        ? telegramSession.proExpiresAt
+        : null;
     return {
       uid: `tg_${telegramSession.telegramId}`,
       displayName: telegramSession.displayName,
@@ -837,9 +858,9 @@ export function useProgressAndSync({
       wrongQuestionIds: localProgress.wrongIds,
       completedQuestionIds: localProgress.completedIds,
       isPro: isProActive,
-      proExpiresAt: isProActive ? telegramSession.proExpiresAt : null,
+      proExpiresAt: isProActive ? effectiveEndDate : null,
       isPremium: isProActive,
-      subscriptionEndDate: isProActive ? telegramSession.proExpiresAt : null,
+      subscriptionEndDate: isProActive ? effectiveEndDate : null,
       telegramChatId: telegramSession.telegramId,
     };
   }, [userProfile, ecoState.pendingSessions, telegramSession, localProgress, serverSubStatus]);

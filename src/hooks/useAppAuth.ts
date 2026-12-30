@@ -14,6 +14,8 @@ import {
 import { trackVisit } from '../lib/adminTracker.ts';
 import {
   buildGuestTelegramSession,
+  getTelegramInitDataFallback,
+  getTelegramLaunchTokenFromUrl,
   getTelegramWebApp,
   initTelegramWebAppUi,
   isTelegramWebApp,
@@ -90,23 +92,66 @@ export function useAppAuth({
   // Automatically detect Telegram Mini App (WebApp) and verify the Telegram user seamlessly
   // (even when a Firebase Google account is already signed in, so linked PRO status unlocks).
   const verifiedInitDataRef = useRef<string>('');
+  const verifiedLaunchTokenRef = useRef<string>('');
   useEffect(() => {
     let cancelled = false;
     let attempts = 0;
 
+    const trySignedLaunchToken = async (): Promise<boolean> => {
+      const launchToken = getTelegramLaunchTokenFromUrl();
+      if (!launchToken || verifiedLaunchTokenRef.current === launchToken) return false;
+      verifiedLaunchTokenRef.current = launchToken;
+      try {
+        const res = await fetch('/api/auth/telegram-launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: launchToken }),
+        });
+        const data = await res.json().catch(() => null);
+        if (cancelled) return true;
+        if (res.ok && data?.ok && data?.user) {
+          handleTelegramSession(data.user as TelegramSession);
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('tgLaunch');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          } catch {
+            // ignore history errors
+          }
+          return true;
+        }
+      } catch {
+        // fall through to standard initData login
+      }
+      return false;
+    };
+
+    const setGuestFallback = (unsafeUser: { id: number; first_name?: string; last_name?: string; username?: string; language_code?: string; photo_url?: string }) => {
+      const unsafeId = String(unsafeUser.id);
+      setTelegramSession((prev) => {
+        if (prev && prev.telegramId === unsafeId && prev.verified) return prev;
+        if (prev && prev.telegramId === unsafeId && prev.isPro) return prev;
+        const guest = buildGuestTelegramSession(unsafeUser);
+        saveStoredTelegramSession(guest);
+        return guest;
+      });
+    };
+
     const tryWebAppLogin = async () => {
+      const launchOk = await trySignedLaunchToken();
+      if (cancelled) return;
+
       const wa = initTelegramWebAppUi() || getTelegramWebApp();
-      if (!wa) {
-        if (!cancelled && attempts < 5) {
+      const initData = getTelegramInitDataFallback(wa);
+      const unsafeUser = wa?.initDataUnsafe?.user;
+
+      if (!initData && !unsafeUser?.id) {
+        if (!launchOk && !cancelled && attempts < 10) {
           attempts += 1;
-          window.setTimeout(() => void tryWebAppLogin(), 300);
+          window.setTimeout(() => void tryWebAppLogin(), 250);
         }
         return;
       }
-
-      const initData = typeof wa.initData === 'string' ? wa.initData.trim() : '';
-      const unsafeUser = wa.initDataUnsafe?.user;
-      if (!initData && !unsafeUser?.id) return;
 
       if (initData) {
         if (verifiedInitDataRef.current === initData) return;
@@ -123,39 +168,20 @@ export function useAppAuth({
             handleTelegramSession(data.user as TelegramSession);
             return;
           }
-          // Non-privileged fallback when bot token is unset or handshake fails on client
-          if (res.status === 503 && unsafeUser?.id) {
-            const unsafeId = String(unsafeUser.id);
-            setTelegramSession((prev) => {
-              if (prev && prev.telegramId === unsafeId && prev.verified) return prev;
-              const guest = buildGuestTelegramSession(unsafeUser);
-              saveStoredTelegramSession(guest);
-              return guest;
-            });
-            return;
+          // Fall back to live status check by Telegram ID if initData verification fails
+          if (!launchOk && unsafeUser?.id) {
+            setGuestFallback(unsafeUser);
           }
         } catch {
-          if (!cancelled && unsafeUser?.id) {
-            const unsafeId = String(unsafeUser.id);
-            setTelegramSession((prev) => {
-              if (prev && prev.telegramId === unsafeId && prev.verified) return prev;
-              const guest = buildGuestTelegramSession(unsafeUser);
-              saveStoredTelegramSession(guest);
-              return guest;
-            });
+          if (!cancelled && !launchOk && unsafeUser?.id) {
+            setGuestFallback(unsafeUser);
           }
         }
         return;
       }
 
-      if (!cancelled && unsafeUser?.id) {
-        const unsafeId = String(unsafeUser.id);
-        setTelegramSession((prev) => {
-          if (prev && prev.telegramId === unsafeId && prev.verified) return prev;
-          const guest = buildGuestTelegramSession(unsafeUser);
-          saveStoredTelegramSession(guest);
-          return guest;
-        });
+      if (!cancelled && !launchOk && unsafeUser?.id) {
+        setGuestFallback(unsafeUser);
       }
     };
 

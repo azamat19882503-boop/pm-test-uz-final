@@ -88,6 +88,37 @@ export function initTelegramWebAppUi(): TelegramWebAppInstance | null {
   return wa;
 }
 
+export function getTelegramInitDataFallback(wa: TelegramWebAppInstance | null): string {
+  const direct = typeof wa?.initData === 'string' ? wa.initData.trim() : '';
+  if (direct) return direct;
+  if (typeof window === 'undefined') return '';
+  try {
+    const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+    const hashParams = new URLSearchParams(hash);
+    const fromHash = (hashParams.get('tgWebAppData') || '').trim();
+    if (fromHash) return fromHash;
+    const searchParams = new URLSearchParams(window.location.search);
+    return (searchParams.get('tgWebAppData') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function getTelegramLaunchTokenFromUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const searchParams = new URLSearchParams(window.location.search);
+    const fromSearch = (searchParams.get('tgLaunch') || '').trim();
+    if (fromSearch && fromSearch.length <= 512) return fromSearch;
+    const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+    const hashParams = new URLSearchParams(hash);
+    const fromHash = (hashParams.get('tgLaunch') || '').trim();
+    return fromHash && fromHash.length <= 512 ? fromHash : '';
+  } catch {
+    return '';
+  }
+}
+
 export function extractTelegramDisplayName(user: TelegramWebAppUser): string {
   const parts = [user.first_name, user.last_name]
     .map((p) => (typeof p === 'string' ? p.trim() : ''))

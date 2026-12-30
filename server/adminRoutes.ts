@@ -35,10 +35,11 @@ import {
   rejectPendingSubscription,
 } from './telegramBot.js';
 import {
-  enableChatWebAppMenuButton,
   forwardWebReceiptToSubBot,
+  resetChatMenuButtonToDefault,
   resolveWebAppUrl,
 } from './telegram/subscriptions.js';
+import { buildTelegramWebAppLaunchUrl } from './telegram/authHelpers.js';
 import {
   getDefaultBotUsername,
   getDefaultChannelUsername,
@@ -581,8 +582,12 @@ export function registerAdminRoutes(app: Express): void {
                 : plan === '365d'
                   ? '365 kunlik (Yillik)'
                   : 'Cheksiz';
-      const targetUrl = resolveWebAppUrl();
-      await enableChatWebAppMenuButton(subToken, telegramId, targetUrl);
+      const targetUrl = buildTelegramWebAppLaunchUrl(
+        resolveWebAppUrl(),
+        telegramId,
+        record.expiresAt,
+      );
+      await resetChatMenuButtonToDefault(subToken, telegramId);
       callTelegramApi(subToken, 'sendMessage', {
         chat_id: telegramId,
         text: `PM-Ustoz obunangiz faollashtirildi!\nTarif: ${planLabel}\nKirish kodingiz: ${record.accessCode}\nSaytga kirish uchun ushbu kodni saqlang.`,
