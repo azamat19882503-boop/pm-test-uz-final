@@ -152,9 +152,13 @@ export function ParentPlansSection({
                   type="button"
                   onClick={() => onSelectPlan(plan.id)}
                   className={`w-full h-11 rounded-2xl text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                    isPopular
-                      ? 'bg-[#FCD34D] hover:bg-[#FDE047] text-[#0F2140]'
-                      : 'bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE]'
+                    isProActive
+                      ? isPopular
+                        ? 'bg-white/15 hover:bg-white/25 text-white border border-white/25'
+                        : 'bg-[#F8FAFD] hover:bg-[#EFF6FF] text-slate-700 border border-[#CBD5E1]'
+                      : isPopular
+                        ? 'bg-[#FCD34D] hover:bg-[#FDE047] text-[#0F2140]'
+                        : 'bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE]'
                   }`}
                 >
                   <Crown className="w-4 h-4" />
@@ -166,24 +170,26 @@ export function ParentPlansSection({
         })}
       </div>
 
-      {/* Free Start Strip */}
-      <div className="rounded-2xl bg-[#F8FAFD] border border-[#DDE6F2] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="text-sm font-bold text-[#0F2140]">
-            Avval bepul sinab ko‘rmoqchimisiz? — Bepul (Start) · 0 so‘m
+      {/* Free Start Strip (hidden for active subscribers) */}
+      {!isProActive && (
+        <div className="rounded-2xl bg-[#F8FAFD] border border-[#DDE6F2] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-sm font-bold text-[#0F2140]">
+              Avval bepul sinab ko‘rmoqchimisiz? — Bepul (Start) · 0 so‘m
+            </div>
+            <p className="text-xs text-slate-600">
+              1-bosqichning dastlabki <strong>{freeQuestions} ta bepul savoli</strong>, kuniga 3 ta batafsil tushuntirish va umumiy respublika reytingi har doim ochiq.
+            </p>
           </div>
-          <p className="text-xs text-slate-600">
-            1-bosqichning dastlabki <strong>{freeQuestions} ta bepul savoli</strong>, kuniga 3 ta batafsil tushuntirish va umumiy respublika reytingi har doim ochiq.
-          </p>
+          <button
+            type="button"
+            onClick={() => onSelectPlan('90d')}
+            className="btn-secondary-soft h-10 px-4 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Chek yuklash / Telegram orqali ulanish →
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => onSelectPlan('90d')}
-          className="btn-secondary-soft h-10 px-4 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Chek yuklash / Telegram orqali ulanish →
-        </button>
-      </div>
+      )}
     </section>
   );
 }

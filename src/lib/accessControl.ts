@@ -105,13 +105,74 @@ export const PREMIUM_FEATURES: Record<
   },
 };
 
+/**
+ * Parses a subscription expiry value into epoch milliseconds, preserving `null`
+ * (unlimited) and returning `undefined` when missing or unparseable.
+ */
+export function parseTimestampMs(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : value === 0 ? 0 : undefined;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      return Number.isFinite(num) && num >= 0 ? num : undefined;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  if (typeof value === 'object') {
+    const maybeTs = value as { toMillis?: () => unknown; seconds?: unknown };
+    if (typeof maybeTs.toMillis === 'function') {
+      const ms = maybeTs.toMillis();
+      if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) return ms;
+    }
+    if (typeof maybeTs.seconds === 'number' && Number.isFinite(maybeTs.seconds) && maybeTs.seconds > 0) {
+      return maybeTs.seconds * 1000;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the effective subscription expiration timestamp (`null` = unlimited,
+ * positive number = epoch ms, `0` = explicitly zeroed/expired).
+ */
+export function resolveUserSubscriptionEndMs(
+  userProfile: Pick<UserProfile, 'subscriptionEndDate' | 'proExpiresAt'> | null | undefined,
+): number | null {
+  if (!userProfile) return null;
+  const subEnd = parseTimestampMs(userProfile.subscriptionEndDate);
+  const proEnd = parseTimestampMs(userProfile.proExpiresAt);
+  if (subEnd === null) return null;
+  if (typeof subEnd === 'number' && subEnd > 0) return subEnd;
+  if (proEnd === null) return null;
+  if (typeof proEnd === 'number' && proEnd > 0) return proEnd;
+  if (subEnd === 0 || proEnd === 0) return 0;
+  return null;
+}
+
+export function formatSubscriptionEndDateUz(endMs: number | null | undefined): string {
+  if (!endMs || !Number.isFinite(endMs) || endMs <= 0) return 'Cheksiz muddat';
+  try {
+    return new Date(endMs).toLocaleDateString('uz-UZ', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  } catch {
+    return new Date(endMs).toISOString().slice(0, 10);
+  }
+}
+
 export function isUserSubscriptionActive(userProfile: UserProfile | null | undefined): boolean {
   if (!userProfile) return false;
   if ((userProfile.role as string) === 'admin') return true;
-  const subscriptionEndMs =
-    userProfile.subscriptionEndDate !== undefined
-      ? userProfile.subscriptionEndDate
-      : userProfile.proExpiresAt ?? null;
+  const subscriptionEndMs = resolveUserSubscriptionEndMs(userProfile);
   return Boolean(
     (userProfile.isPremium ||
       userProfile.isPro ||

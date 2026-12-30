@@ -744,6 +744,7 @@ export function useProgressAndSync({
               };
             })();
 
+      const nowMs = Date.now();
       const serverDenied =
         serverSubStatus?.status === 'rejected' || serverSubStatus?.status === 'blocked';
       if (serverDenied) {
@@ -757,16 +758,20 @@ export function useProgressAndSync({
           telegramChatId: serverSubStatus?.telegramChatId || base.telegramChatId,
         };
       }
+      const serverEndMs = serverSubStatus
+        ? serverSubStatus.subscriptionEndDate
+        : undefined;
       const serverActive = Boolean(
         serverSubStatus?.isPremium &&
-          (!serverSubStatus.subscriptionEndDate || serverSubStatus.subscriptionEndDate > Date.now()),
+          (serverEndMs === null ||
+            serverEndMs === undefined ||
+            serverEndMs > nowMs),
       );
       if (serverActive) {
         const mergedEnd =
-          serverSubStatus?.subscriptionEndDate ??
-          base.subscriptionEndDate ??
-          base.proExpiresAt ??
-          null;
+          serverSubStatus?.subscriptionEndDate !== undefined
+            ? serverSubStatus.subscriptionEndDate
+            : (base.subscriptionEndDate ?? base.proExpiresAt ?? null);
         return {
           ...base,
           isPro: true,
@@ -775,6 +780,27 @@ export function useProgressAndSync({
           proExpiresAt: mergedEnd,
           subscriptionEndDate: mergedEnd,
           telegramChatId: serverSubStatus?.telegramChatId || base.telegramChatId,
+        };
+      }
+      const verifiedTgEnd =
+        telegramSession?.verified && telegramSession.isPro
+          ? telegramSession.proExpiresAt
+          : undefined;
+      const verifiedTgActive = Boolean(
+        telegramSession?.verified &&
+          telegramSession.isPro &&
+          (verifiedTgEnd === null ||
+            (typeof verifiedTgEnd === 'number' && verifiedTgEnd > nowMs)),
+      );
+      if (verifiedTgActive && telegramSession) {
+        return {
+          ...base,
+          isPro: true,
+          isPremium: true,
+          plan: 'pro',
+          proExpiresAt: telegramSession.proExpiresAt ?? null,
+          subscriptionEndDate: telegramSession.proExpiresAt ?? null,
+          telegramChatId: base.telegramChatId || telegramSession.telegramId,
         };
       }
       if (serverSubStatus?.telegramChatId && !base.telegramChatId) {
@@ -786,7 +812,7 @@ export function useProgressAndSync({
     if (!telegramSession) return null;
     const isProActive = Boolean(
       telegramSession.isPro &&
-        (!telegramSession.proExpiresAt || telegramSession.proExpiresAt > Date.now()),
+        (telegramSession.proExpiresAt === null || telegramSession.proExpiresAt > Date.now()),
     );
     return {
       uid: `tg_${telegramSession.telegramId}`,

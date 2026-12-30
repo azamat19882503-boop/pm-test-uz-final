@@ -3,8 +3,10 @@ import { Lock, Send, TrendingUp } from 'lucide-react';
 import type { AttemptTimingRecord, Question, UserProfile } from '../types.ts';
 import type { NodeMasteryStatus } from '../lib/skillTree.ts';
 import {
+  formatSubscriptionEndDateUz,
   isUserSubscriptionActive,
   PREMIUM_FEATURES,
+  resolveUserSubscriptionEndMs,
   type PremiumFeatureInfo,
 } from '../lib/accessControl.ts';
 import { PrintLibrarySection } from './PrintLibrary.tsx';
@@ -94,23 +96,11 @@ export function ParentStrategyView({
   const [modalFeatureInfo, setModalFeatureInfo] = useState<PremiumFeatureInfo | null>(null);
 
   const isProActive = isUserSubscriptionActive(userProfile) || isAdmin;
-  const subscriptionEndMs =
-    userProfile?.subscriptionEndDate !== undefined
-      ? userProfile.subscriptionEndDate
-      : userProfile?.proExpiresAt ?? null;
-  const subscriptionEndLabel = useMemo(() => {
-    if (!isProActive) return '';
-    if (!subscriptionEndMs) return 'Cheksiz muddat';
-    try {
-      return new Date(subscriptionEndMs).toLocaleDateString('uz-UZ', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-      });
-    } catch {
-      return new Date(subscriptionEndMs).toISOString().slice(0, 10);
-    }
-  }, [isProActive, subscriptionEndMs]);
+  const subscriptionEndMs = resolveUserSubscriptionEndMs(userProfile);
+  const subscriptionEndLabel = useMemo(
+    () => (isProActive ? formatSubscriptionEndDateUz(subscriptionEndMs) : ''),
+    [isProActive, subscriptionEndMs],
+  );
 
   const openPlanModal = (planId: PaidSubscriptionPlan, info?: PremiumFeatureInfo | null) => {
     setSelectedPlanId(planId);

@@ -1,10 +1,16 @@
 import {
   ArrowRight,
   CheckCircle2,
+  Crown,
   HeartHandshake,
   Play,
   ShieldCheck,
 } from 'lucide-react';
+import {
+  formatSubscriptionEndDateUz,
+  isUserSubscriptionActive,
+  resolveUserSubscriptionEndMs,
+} from '../lib/accessControl.ts';
 import type { HomeViewProps } from './homeData.ts';
 import { SUBJECT_CARDS } from './homeData.ts';
 import { PWAInstallButton } from './PWAWidgets.tsx';
@@ -14,9 +20,16 @@ import { isTelegramWebApp } from '../lib/telegramWebApp.ts';
 export function LandingView({
   onTabChange,
   onStartSection,
+  userProfile,
+  isPremiumOverride = false,
 }: HomeViewProps) {
   const bottomPad = isTelegramWebApp() ? 'pb-8' : 'pb-20';
+  const isSubscriptionActive = isUserSubscriptionActive(userProfile) || isPremiumOverride;
+  const subscriptionEndLabel = isSubscriptionActive
+    ? formatSubscriptionEndDateUz(resolveUserSubscriptionEndMs(userProfile))
+    : '';
   const startFreeFiveTest = () => onStartSection({ section: 'free', questionCount: 5 });
+  const startProPractice = () => onTabChange('student');
 
   return (
     <div className={`space-y-10 sm:space-y-14 pt-6 sm:pt-8 ${bottomPad}`}>
@@ -34,26 +47,45 @@ export function LandingView({
                 tayyorgarlik
               </h1>
               <p className="text-[15px] sm:text-base leading-[1.68] text-[#425470] max-w-[52ch] mb-6">
-                Har kunlik mashqlar bilan bola mustaqil fikrlashni o‘rganadi.
-                Ro‘yxatdan o‘tmasdan hoziroq 5 ta bepul sinov savolini yechib ko‘ring.
+                {isSubscriptionActive
+                  ? `Obunangiz faol${subscriptionEndLabel && subscriptionEndLabel !== 'Cheksiz muddat' ? ` (${subscriptionEndLabel} gacha)` : ''}. Barcha fanlar, mavzular xaritasi va sinov imtihonlari to‘liq ochiq.`
+                  : 'Har kunlik mashqlar bilan bola mustaqil fikrlashni o‘rganadi. Ro‘yxatdan o‘tmasdan hoziroq 5 ta bepul sinov savolini yechib ko‘ring.'}
               </p>
 
               <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={startFreeFiveTest}
-                  className="btn-primary-soft inline-flex items-center justify-center gap-2.5 px-6 sm:px-7 py-3.5 text-[15px] sm:text-base font-extrabold rounded-2xl shadow-[0_14px_30px_-10px_rgba(37,99,235,0.55)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-                >
-                  <Play className="w-5 h-5 fill-current shrink-0" />
-                  <span>Bepul 5 ta sinov testini yechib ko‘rish</span>
-                </button>
+                {isSubscriptionActive ? (
+                  <button
+                    type="button"
+                    onClick={startProPractice}
+                    className="btn-primary-soft inline-flex items-center justify-center gap-2.5 px-6 sm:px-7 py-3.5 text-[15px] sm:text-base font-extrabold rounded-2xl shadow-[0_14px_30px_-10px_rgba(37,99,235,0.55)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+                  >
+                    <Crown className="w-5 h-5 shrink-0 text-[#FCD34D]" />
+                    <span>Barcha testlar va kabinetga o‘tish</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={startFreeFiveTest}
+                    className="btn-primary-soft inline-flex items-center justify-center gap-2.5 px-6 sm:px-7 py-3.5 text-[15px] sm:text-base font-extrabold rounded-2xl shadow-[0_14px_30px_-10px_rgba(37,99,235,0.55)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+                  >
+                    <Play className="w-5 h-5 fill-current shrink-0" />
+                    <span>Bepul 5 ta sinov testini yechib ko‘rish</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 mt-5 text-xs sm:text-[13px] font-medium text-[#425470]">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
-                  Ro‘yxatdan o‘tish shart emas
-                </span>
+                {isSubscriptionActive ? (
+                  <span className="inline-flex items-center gap-1.5 text-[#047857] font-semibold">
+                    <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
+                    Obuna faol{subscriptionEndLabel ? ` · ${subscriptionEndLabel}` : ''}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
+                    Ro‘yxatdan o‘tish shart emas
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
                   Tushunarli o‘zbekcha izohlar
@@ -96,7 +128,9 @@ export function LandingView({
             </h2>
           </div>
           <p className="text-xs sm:text-sm text-[#617492]">
-            Har bir fandan 5 ta bepul savol darhol ochiladi
+            {isSubscriptionActive
+              ? 'Barcha mavzular va imtihon darajalari to‘liq ochiq'
+              : 'Har bir fandan 5 ta bepul savol darhol ochiladi'}
           </p>
         </div>
 
@@ -106,7 +140,9 @@ export function LandingView({
               key={card.id}
               type="button"
               onClick={() =>
-                onStartSection({ subject: card.id, section: 'free', questionCount: 5 })
+                isSubscriptionActive
+                  ? onStartSection({ subject: card.id, questionCount: 15 })
+                  : onStartSection({ subject: card.id, section: 'free', questionCount: 5 })
               }
               className={`group card-soft card-vibrant-hover rounded-2xl md:rounded-3xl overflow-hidden text-left flex flex-row md:flex-col items-stretch md:justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${card.borderHover}`}
             >
@@ -133,7 +169,7 @@ export function LandingView({
                   </p>
                 </div>
                 <span className={`inline-flex items-center gap-1.5 text-xs md:text-sm font-bold whitespace-nowrap ${card.accentText}`}>
-                  <span>5 ta testni yechish</span>
+                  <span>{isSubscriptionActive ? 'Barcha testlarni yechish' : '5 ta testni yechish'}</span>
                   <ArrowRight className="w-3.5 h-3.5 md:w-4 md:h-4 transition-transform duration-150 group-hover:translate-x-1" />
                 </span>
               </div>

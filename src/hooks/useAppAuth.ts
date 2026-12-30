@@ -87,16 +87,17 @@ export function useAppAuth({
     });
   }, []);
 
-  // Automatically detect Telegram Mini App (WebApp) and sign the user in seamlessly
+  // Automatically detect Telegram Mini App (WebApp) and verify the Telegram user seamlessly
+  // (even when a Firebase Google account is already signed in, so linked PRO status unlocks).
+  const verifiedInitDataRef = useRef<string>('');
   useEffect(() => {
-    if (userProfile) return;
     let cancelled = false;
     let attempts = 0;
 
     const tryWebAppLogin = async () => {
       const wa = initTelegramWebAppUi() || getTelegramWebApp();
       if (!wa) {
-        if (!cancelled && attempts < 4) {
+        if (!cancelled && attempts < 5) {
           attempts += 1;
           window.setTimeout(() => void tryWebAppLogin(), 300);
         }
@@ -108,6 +109,7 @@ export function useAppAuth({
       if (!initData && !unsafeUser?.id) return;
 
       if (initData) {
+        if (verifiedInitDataRef.current === initData) return;
         try {
           const res = await fetch('/api/auth/telegram-webapp', {
             method: 'POST',
@@ -117,24 +119,43 @@ export function useAppAuth({
           const data = await res.json().catch(() => null);
           if (cancelled) return;
           if (res.ok && data?.ok && data?.user) {
+            verifiedInitDataRef.current = initData;
             handleTelegramSession(data.user as TelegramSession);
             return;
           }
-          // Graceful non-privileged fallback when bot token is not configured yet
+          // Non-privileged fallback when bot token is unset or handshake fails on client
           if (res.status === 503 && unsafeUser?.id) {
-            handleTelegramSession(buildGuestTelegramSession(unsafeUser));
+            const unsafeId = String(unsafeUser.id);
+            setTelegramSession((prev) => {
+              if (prev && prev.telegramId === unsafeId && prev.verified) return prev;
+              const guest = buildGuestTelegramSession(unsafeUser);
+              saveStoredTelegramSession(guest);
+              return guest;
+            });
             return;
           }
         } catch {
           if (!cancelled && unsafeUser?.id) {
-            handleTelegramSession(buildGuestTelegramSession(unsafeUser));
+            const unsafeId = String(unsafeUser.id);
+            setTelegramSession((prev) => {
+              if (prev && prev.telegramId === unsafeId && prev.verified) return prev;
+              const guest = buildGuestTelegramSession(unsafeUser);
+              saveStoredTelegramSession(guest);
+              return guest;
+            });
           }
         }
         return;
       }
 
       if (!cancelled && unsafeUser?.id) {
-        handleTelegramSession(buildGuestTelegramSession(unsafeUser));
+        const unsafeId = String(unsafeUser.id);
+        setTelegramSession((prev) => {
+          if (prev && prev.telegramId === unsafeId && prev.verified) return prev;
+          const guest = buildGuestTelegramSession(unsafeUser);
+          saveStoredTelegramSession(guest);
+          return guest;
+        });
       }
     };
 
@@ -142,7 +163,7 @@ export function useAppAuth({
     return () => {
       cancelled = true;
     };
-  }, [userProfile, handleTelegramSession]);
+  }, [handleTelegramSession]);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
@@ -319,51 +340,92 @@ export function useAppAuth({
     }
     setRefreshingSubscription(true);
     try {
-      let res: Response;
+      let resolvedPayload: {
+        found?: boolean;
+        isPremium: boolean;
+        subscriptionEndDate: number | null;
+        telegramChatId: string;
+        status: string;
+      } | null = null;
+      let explicitDeny = false;
+
       if (authUser) {
         const idToken = await authUser.getIdToken();
-        res = await fetch(`/api/subscriptions/status/${encodeURIComponent(authUser.uid)}`, {
+        const res = await fetch(`/api/subscriptions/status/${encodeURIComponent(authUser.uid)}`, {
           headers: { Authorization: `Bearer ${idToken}` },
         });
-      } else {
-        res = await fetch(`/api/subscriptions/status/tg_${encodeURIComponent(activeTelegramId)}`);
-      }
-      if (!res.ok) return;
-      const data = await res.json().catch(() => null);
-      if (!data || typeof data !== 'object') return;
-
-      const nextIsPremium = Boolean(data.isPremium);
-      const nextEndDate =
-        typeof data.subscriptionEndDate === 'number' ? data.subscriptionEndDate : null;
-      const nextChatId = typeof data.telegramChatId === 'string' ? data.telegramChatId : '';
-      const nextStatus = typeof data.status === 'string' ? data.status : 'none';
-
-      setServerSubStatus({
-        isPremium: nextIsPremium,
-        subscriptionEndDate: nextEndDate,
-        telegramChatId: nextChatId,
-        status: nextStatus,
-      });
-
-      if (!authUser && activeTelegramId && data.found === true) {
-        setTelegramSession((prev) => {
-          if (!prev || prev.telegramId !== activeTelegramId) return prev;
-          const nextPlan: 'pro' | 'start' = nextIsPremium ? 'pro' : 'start';
-          if (
-            prev.isPro === nextIsPremium &&
-            prev.plan === nextPlan &&
-            prev.proExpiresAt === nextEndDate
-          ) {
-            return prev;
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && typeof data === 'object') {
+            const nextStatus = typeof data.status === 'string' ? data.status : 'none';
+            explicitDeny = nextStatus === 'blocked' || nextStatus === 'rejected';
+            resolvedPayload = {
+              found: Boolean(data.found),
+              isPremium: Boolean(data.isPremium),
+              subscriptionEndDate:
+                typeof data.subscriptionEndDate === 'number' ? data.subscriptionEndDate : null,
+              telegramChatId: typeof data.telegramChatId === 'string' ? data.telegramChatId : '',
+              status: nextStatus,
+            };
           }
-          const updated: TelegramSession = {
-            ...prev,
-            isPro: nextIsPremium,
-            plan: nextPlan,
-            proExpiresAt: nextEndDate,
-          };
-          saveStoredTelegramSession(updated);
-          return updated;
+        }
+      }
+
+      // Check Telegram subscription status when Telegram-only OR when Firebase has no active sub yet
+      if (activeTelegramId && (!resolvedPayload?.isPremium && !explicitDeny)) {
+        const tgRes = await fetch(
+          `/api/subscriptions/status/tg_${encodeURIComponent(activeTelegramId)}`,
+        );
+        if (tgRes.ok) {
+          const tgData = await tgRes.json().catch(() => null);
+          if (tgData && typeof tgData === 'object') {
+            const tgStatus = typeof tgData.status === 'string' ? tgData.status : 'none';
+            const tgIsPremium = Boolean(tgData.isPremium);
+            const tgEndDate =
+              typeof tgData.subscriptionEndDate === 'number' ? tgData.subscriptionEndDate : null;
+            const tgFound = tgData.found === true;
+
+            if (tgFound || !resolvedPayload) {
+              resolvedPayload = {
+                found: tgFound,
+                isPremium: tgIsPremium,
+                subscriptionEndDate: tgEndDate,
+                telegramChatId: activeTelegramId,
+                status: tgStatus,
+              };
+            }
+
+            if (tgFound || tgStatus === 'expired' || tgStatus === 'blocked' || tgStatus === 'rejected') {
+              setTelegramSession((prev) => {
+                if (!prev || prev.telegramId !== activeTelegramId) return prev;
+                const nextPlan: 'pro' | 'start' = tgIsPremium ? 'pro' : 'start';
+                if (
+                  prev.isPro === tgIsPremium &&
+                  prev.plan === nextPlan &&
+                  prev.proExpiresAt === tgEndDate
+                ) {
+                  return prev;
+                }
+                const updated: TelegramSession = {
+                  ...prev,
+                  isPro: tgIsPremium,
+                  plan: nextPlan,
+                  proExpiresAt: tgEndDate,
+                };
+                saveStoredTelegramSession(updated);
+                return updated;
+              });
+            }
+          }
+        }
+      }
+
+      if (resolvedPayload) {
+        setServerSubStatus({
+          isPremium: resolvedPayload.isPremium,
+          subscriptionEndDate: resolvedPayload.subscriptionEndDate,
+          telegramChatId: resolvedPayload.telegramChatId,
+          status: resolvedPayload.status,
         });
       }
     } catch {
@@ -382,8 +444,17 @@ export function useAppAuth({
     const onFocus = () => {
       void refreshSubscriptionStatus();
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSubscriptionStatus();
+      }
+    };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [authUser, activeTelegramId, refreshSubscriptionStatus]);
 
   return {

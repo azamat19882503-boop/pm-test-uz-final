@@ -11,6 +11,7 @@ import {
   DUEL_TRIAL_STORAGE_KEY,
   FREE_STARTER_NODE_IDS,
   PREMIUM_FEATURES,
+  formatSubscriptionEndDateUz,
   getDailyFreeUsage,
   getDeviceTrialQuestions,
   getDeviceTrialStorageKey,
@@ -24,7 +25,9 @@ import {
   isFreeStarterNode,
   isUserSubscriptionActive,
   matchesTrialScope,
+  parseTimestampMs,
   recordDailyFreeUsage,
+  resolveUserSubscriptionEndMs,
   saveDeviceTrialQuestions,
   saveDuelTrialQuestions,
 } from '../accessControl.ts';
@@ -211,6 +214,55 @@ describe('accessControl', () => {
         ),
         true,
       );
+    });
+
+    it('handles zeroed subscriptionEndDate fallback, ISO strings, numeric strings, and Firestore timestamps', () => {
+      const future = Date.now() + 86_400_000;
+      const futureIso = new Date(future).toISOString();
+
+      assert.equal(parseTimestampMs(undefined), undefined);
+      assert.equal(parseTimestampMs(null), null);
+      assert.equal(parseTimestampMs(0), 0);
+      assert.equal(parseTimestampMs(String(future)), future);
+      assert.equal(parseTimestampMs(futureIso), Date.parse(futureIso));
+      assert.equal(parseTimestampMs({ toMillis: () => future }), future);
+      assert.equal(parseTimestampMs({ seconds: Math.floor(future / 1000) }), Math.floor(future / 1000) * 1000);
+
+      // Zeroed subscriptionEndDate should fall back to valid positive proExpiresAt
+      assert.equal(
+        resolveUserSubscriptionEndMs({ subscriptionEndDate: 0, proExpiresAt: future }),
+        future,
+      );
+      assert.equal(
+        isUserSubscriptionActive(makeProfile({ isPro: true, subscriptionEndDate: 0, proExpiresAt: future })),
+        true,
+      );
+      // Zeroed with no proExpiresAt remains expired (false)
+      assert.equal(
+        isUserSubscriptionActive(makeProfile({ isPro: true, subscriptionEndDate: 0 })),
+        false,
+      );
+
+      // Non-number serialized values still unlock until expiry
+      assert.equal(
+        isUserSubscriptionActive(
+          makeProfile({ isPro: true, subscriptionEndDate: futureIso as unknown as number }),
+        ),
+        true,
+      );
+      assert.equal(
+        isUserSubscriptionActive(
+          makeProfile({
+            isPremium: true,
+            subscriptionEndDate: { toMillis: () => future } as unknown as number,
+          }),
+        ),
+        true,
+      );
+
+      // Formatting helper
+      assert.equal(formatSubscriptionEndDateUz(null), 'Cheksiz muddat');
+      assert.match(formatSubscriptionEndDateUz(Date.UTC(2027, 0, 29, 12, 0, 0)), /29.*01.*2027/);
     });
   });
 

@@ -10,6 +10,7 @@ import {
   type AdminOperationalState,
 } from '../shared.js';
 import { DEFAULT_SUB_BOT_HANDLE, sanitizeTelegramHandle } from '../platformConfig.js';
+import { resolveActiveSubscriptionForTelegramId } from './subscriptions.js';
 
 export interface VerifiedTelegramUser {
   telegramId: string;
@@ -184,18 +185,17 @@ export function verifyTelegramWebAppInitData(
 
 export function buildTelegramSessionPayload(user: VerifiedTelegramUser, state: AdminOperationalState) {
   syncExpiredSubscribers(state);
-  const sub = state.subscribers[user.telegramId];
   const now = Date.now();
-  const isPro = Boolean(sub && sub.status === 'active' && (sub.expiresAt === null || sub.expiresAt > now));
+  const resolved = resolveActiveSubscriptionForTelegramId(state, user.telegramId, now);
   return {
     telegramId: user.telegramId,
     displayName: user.displayName,
-    username: user.username || sub?.username || '',
+    username: user.username || resolved.username || '',
     photoUrl: user.photoUrl,
-    isPro,
-    proExpiresAt: isPro && sub ? sub.expiresAt : null,
-    plan: isPro ? ('pro' as const) : ('start' as const),
-    accessCode: sub?.accessCode || undefined,
+    isPro: resolved.isPremium,
+    proExpiresAt: resolved.isPremium ? resolved.subscriptionEndDate : null,
+    plan: resolved.isPremium ? ('pro' as const) : ('start' as const),
+    accessCode: resolved.accessCode || undefined,
     verified: true,
     signedInAt: now,
   };

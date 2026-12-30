@@ -36,6 +36,225 @@ export function isSubscriberActive(
   return Boolean(sub && sub.status === 'active' && (sub.expiresAt === null || (sub.expiresAt ?? 0) > now));
 }
 
+export interface ResolvedSubscriptionStatus {
+  found: boolean;
+  status: string;
+  isPremium: boolean;
+  subscriptionEndDate: number | null;
+  telegramChatId: string;
+  days?: number;
+  approvedAt?: number | null;
+  accessCode?: string;
+  username?: string;
+}
+
+function isFutureOrUnlimited(endMs: number | null | undefined, now: number): boolean {
+  return endMs === null || (typeof endMs === 'number' && Number.isFinite(endMs) && endMs > now);
+}
+
+function pickBestEndDate(a: number | null, b: number | null): number | null {
+  if (a === null || b === null) return null;
+  return Math.max(a, b);
+}
+
+/**
+ * Resolves authoritative subscription state for a Telegram user across
+ * `subscribers[tgId]`, `pendingApprovals` (by `userId` or `telegramChatId`),
+ * and any linked `siteUserId` entries. Blocked users are never granted access.
+ */
+export function resolveActiveSubscriptionForTelegramId(
+  state: AdminOperationalState,
+  tgId: string,
+  now = Date.now(),
+): ResolvedSubscriptionStatus {
+  const directSub = state.subscribers[tgId];
+  if (directSub?.status === 'blocked') {
+    return {
+      found: true,
+      status: 'blocked',
+      isPremium: false,
+      subscriptionEndDate: null,
+      telegramChatId: tgId,
+      accessCode: directSub.accessCode || undefined,
+      username: directSub.username || undefined,
+    };
+  }
+
+  let found = Boolean(directSub);
+  let fallbackStatus: string = directSub?.status || 'none';
+  let activeEnd: number | null | undefined;
+  let accessCode = directSub?.accessCode || undefined;
+  let username = directSub?.username || undefined;
+  let approvedAt: number | null | undefined;
+  let days: number | undefined;
+
+  if (directSub && isSubscriberActive(directSub, now)) {
+    activeEnd = directSub.expiresAt ?? null;
+  }
+
+  const linkedUserIds = new Set<string>();
+  if (directSub?.siteUserId) linkedUserIds.add(directSub.siteUserId);
+  for (const [uid, link] of Object.entries(state.telegramLinks)) {
+    if (link.telegramChatId === tgId) {
+      linkedUserIds.add(uid);
+    }
+  }
+
+  for (const appr of Object.values(state.pendingApprovals)) {
+    const matches =
+      appr.userId === tgId ||
+      appr.telegramChatId === tgId ||
+      (appr.userId && linkedUserIds.has(appr.userId));
+    if (!matches) continue;
+    found = true;
+    if (fallbackStatus === 'none') fallbackStatus = appr.status;
+    if (!username && appr.username) username = appr.username;
+    const isApprActive = Boolean(
+      appr.isPremium &&
+        appr.status !== 'rejected' &&
+        isFutureOrUnlimited(appr.subscriptionEndDate, now),
+    );
+    if (isApprActive) {
+      const endVal = appr.subscriptionEndDate ?? null;
+      activeEnd = activeEnd === undefined ? endVal : pickBestEndDate(activeEnd, endVal);
+      if (appr.approvedAt && !approvedAt) approvedAt = appr.approvedAt;
+      if (appr.days && !days) days = appr.days;
+    }
+  }
+
+  for (const uid of linkedUserIds) {
+    const linkedSubs = Object.values(state.subscribers).filter((s) => s.siteUserId === uid);
+    for (const ls of linkedSubs) {
+      if (ls.status === 'blocked') {
+        return {
+          found: true,
+          status: 'blocked',
+          isPremium: false,
+          subscriptionEndDate: null,
+          telegramChatId: tgId,
+          accessCode: ls.accessCode || accessCode,
+          username: ls.username || username,
+        };
+      }
+      found = true;
+      if (fallbackStatus === 'none') fallbackStatus = ls.status;
+      if (!accessCode && ls.accessCode) accessCode = ls.accessCode;
+      if (!username && ls.username) username = ls.username;
+      if (isSubscriberActive(ls, now)) {
+        const endVal = ls.expiresAt ?? null;
+        activeEnd = activeEnd === undefined ? endVal : pickBestEndDate(activeEnd, endVal);
+      }
+    }
+  }
+
+  const isPremium = activeEnd !== undefined;
+  return {
+    found,
+    status: isPremium ? 'active' : fallbackStatus,
+    isPremium,
+    subscriptionEndDate: isPremium ? (activeEnd ?? null) : null,
+    telegramChatId: tgId,
+    ...(days !== undefined ? { days } : {}),
+    ...(approvedAt !== undefined ? { approvedAt } : {}),
+    ...(accessCode ? { accessCode } : {}),
+    ...(username ? { username } : {}),
+  };
+}
+
+/**
+ * Resolves authoritative subscription state for a signed-in Firebase user across
+ * `pendingApprovals[userId]`, `telegramLinks[userId]`, and any `subscribers` with
+ * `siteUserId === userId`. Preserves active PRO status during renewal submissions.
+ */
+export function resolveActiveSubscriptionForSiteUser(
+  state: AdminOperationalState,
+  userId: string,
+  now = Date.now(),
+): ResolvedSubscriptionStatus {
+  const appr = state.pendingApprovals[userId];
+  const link = state.telegramLinks[userId];
+  const linkedTgId = appr?.telegramChatId || link?.telegramChatId || '';
+  const linkedSubs = Object.values(state.subscribers).filter((s) => s.siteUserId === userId);
+  const directTgSub = linkedTgId ? state.subscribers[linkedTgId] : undefined;
+  const candidateSubs = directTgSub
+    ? [directTgSub, ...linkedSubs.filter((s) => s.telegramId !== directTgSub.telegramId)]
+    : linkedSubs;
+
+  const blockedSub = candidateSubs.find((s) => s.status === 'blocked');
+  if (blockedSub) {
+    return {
+      found: true,
+      status: 'blocked',
+      isPremium: false,
+      subscriptionEndDate: null,
+      telegramChatId: linkedTgId || blockedSub.telegramId || '',
+    };
+  }
+
+  let found = Boolean(appr || candidateSubs.length > 0);
+  let fallbackStatus: string =
+    appr?.status ||
+    (candidateSubs[0]?.status === 'active' ? 'approved' : candidateSubs[0]?.status) ||
+    'none';
+  let resolvedTgId = linkedTgId || candidateSubs[0]?.telegramId || '';
+  let activeEnd: number | null | undefined;
+  let days: number | undefined = appr?.days;
+  let approvedAt: number | null | undefined = appr?.approvedAt ?? null;
+
+  if (
+    appr &&
+    appr.isPremium &&
+    appr.status !== 'rejected' &&
+    isFutureOrUnlimited(appr.subscriptionEndDate, now)
+  ) {
+    activeEnd = appr.subscriptionEndDate ?? null;
+  }
+
+  for (const sub of candidateSubs) {
+    if (!resolvedTgId && sub.telegramId && !isGeneratedWebReferenceId(sub.telegramId)) {
+      resolvedTgId = sub.telegramId;
+    }
+    if (isSubscriberActive(sub, now)) {
+      const endVal = sub.expiresAt ?? null;
+      activeEnd = activeEnd === undefined ? endVal : pickBestEndDate(activeEnd, endVal);
+    }
+  }
+
+  // If linked to a real Telegram ID, also honor any direct Telegram approval
+  if (resolvedTgId && /^\d{5,20}$/.test(resolvedTgId) && !isGeneratedWebReferenceId(resolvedTgId)) {
+    const tgResolved = resolveActiveSubscriptionForTelegramId(state, resolvedTgId, now);
+    if (tgResolved.status === 'blocked') {
+      return {
+        found: true,
+        status: 'blocked',
+        isPremium: false,
+        subscriptionEndDate: null,
+        telegramChatId: resolvedTgId,
+      };
+    }
+    if (tgResolved.found) found = true;
+    if (tgResolved.isPremium) {
+      activeEnd =
+        activeEnd === undefined
+          ? tgResolved.subscriptionEndDate
+          : pickBestEndDate(activeEnd, tgResolved.subscriptionEndDate);
+    } else if (fallbackStatus === 'none' && tgResolved.status !== 'none') {
+      fallbackStatus = tgResolved.status;
+    }
+  }
+
+  const isPremium = activeEnd !== undefined;
+  return {
+    found,
+    status: isPremium ? 'approved' : fallbackStatus,
+    isPremium,
+    subscriptionEndDate: isPremium ? (activeEnd ?? null) : null,
+    telegramChatId: resolvedTgId,
+    ...(days !== undefined ? { days } : {}),
+    approvedAt,
+  };
+}
+
 export async function resetChatMenuButtonToDefault(botToken: string, chatId: string): Promise<void> {
   if (!botToken || !/^\d{5,20}$/.test(chatId)) return;
   await callTelegramApi(botToken, 'setChatMenuButton', {
@@ -380,7 +599,7 @@ export async function activateApprovedSubscription(
       discountEligible: false,
     };
   }
-  schedulePersistAdminState();
+  flushPersistAdminState();
 
   if (botToken && tgId) {
     const targetUrl = resolveWebAppUrl();
@@ -675,12 +894,13 @@ export async function handleReceiptPhotoMessage(
       : '30d';
   const days = PLAN_DAYS_PAID[paidPlan];
 
+  const alreadyActive = isSubscriberActive(existing, now);
   state.subscribers[tgId] = {
     telegramId: tgId,
     fullName,
     username,
     plan: existing?.plan || paidPlan,
-    status: 'pending',
+    status: alreadyActive ? 'active' : 'pending',
     amountUzs: existing?.amountUzs || PLAN_PRICES[paidPlan],
     createdAt: existing?.createdAt || now,
     updatedAt: now,
@@ -697,6 +917,11 @@ export async function handleReceiptPhotoMessage(
 
   const approvalKey = linkedUserId || tgId;
   const prevAppr = state.pendingApprovals[approvalKey];
+  const prevApprActive = Boolean(
+    prevAppr?.isPremium &&
+      (prevAppr.subscriptionEndDate === null ||
+        (typeof prevAppr.subscriptionEndDate === 'number' && prevAppr.subscriptionEndDate > now)),
+  );
   state.pendingApprovals[approvalKey] = {
     userId: approvalKey,
     telegramChatId: tgId,
@@ -706,8 +931,10 @@ export async function handleReceiptPhotoMessage(
     days: prevAppr?.days || days,
     amountUzs: prevAppr?.amountUzs || PLAN_PRICES[paidPlan],
     status: 'pending',
-    isPremium: Boolean(prevAppr?.isPremium && prevAppr.subscriptionEndDate && prevAppr.subscriptionEndDate > now),
-    subscriptionEndDate: prevAppr?.subscriptionEndDate ?? null,
+    isPremium: alreadyActive || prevApprActive,
+    subscriptionEndDate: alreadyActive
+      ? (existing?.expiresAt ?? null)
+      : (prevAppr?.subscriptionEndDate ?? null),
     receiptFileId: fileId,
     receiptNote: sanitizeString(msg.caption, 200) || 'Telegram orqali chek rasmi yuborildi',
     createdAt: prevAppr?.createdAt || now,
@@ -819,16 +1046,14 @@ export function registerSubscriptionStatusRoute(app: Express): void {
       }
       const state = loadAdminState();
       syncExpiredSubscribers(state);
-      const sub = state.subscribers[tgId];
-      const now = Date.now();
-      const isPremium = Boolean(sub && sub.status === 'active' && (sub.expiresAt === null || sub.expiresAt > now));
+      const resolved = resolveActiveSubscriptionForTelegramId(state, tgId, Date.now());
       return res.json({
         ok: true,
-        found: Boolean(sub),
-        status: sub?.status || 'none',
-        isPremium,
-        plan: isPremium ? 'pro' : 'start',
-        subscriptionEndDate: isPremium && sub ? sub.expiresAt : null,
+        found: resolved.found,
+        status: resolved.status,
+        isPremium: resolved.isPremium,
+        plan: resolved.isPremium ? 'pro' : 'start',
+        subscriptionEndDate: resolved.subscriptionEndDate,
         telegramChatId: tgId,
       });
     }
@@ -841,51 +1066,17 @@ export function registerSubscriptionStatusRoute(app: Express): void {
 
     const state = loadAdminState();
     syncExpiredSubscribers(state);
-    const appr = state.pendingApprovals[userId];
-    const link = state.telegramLinks[userId];
-    const now = Date.now();
-
-    if (appr) {
-      const isPremium = Boolean(
-        appr.status === 'approved' &&
-          appr.isPremium &&
-          (appr.subscriptionEndDate === null || appr.subscriptionEndDate > now),
-      );
-      return res.json({
-        ok: true,
-        found: true,
-        status: appr.status,
-        isPremium,
-        plan: isPremium ? 'pro' : 'start',
-        days: appr.days,
-        subscriptionEndDate: isPremium ? appr.subscriptionEndDate : null,
-        telegramChatId: appr.telegramChatId || link?.telegramChatId || '',
-        approvedAt: appr.approvedAt ?? null,
-      });
-    }
-
-    if (link && state.subscribers[link.telegramChatId]) {
-      const sub = state.subscribers[link.telegramChatId];
-      const isPremium = Boolean(sub.status === 'active' && (sub.expiresAt === null || sub.expiresAt > now));
-      return res.json({
-        ok: true,
-        found: true,
-        status: sub.status === 'active' ? 'approved' : sub.status,
-        isPremium,
-        plan: isPremium ? 'pro' : 'start',
-        subscriptionEndDate: isPremium ? sub.expiresAt : null,
-        telegramChatId: link.telegramChatId,
-      });
-    }
-
+    const resolved = resolveActiveSubscriptionForSiteUser(state, userId, Date.now());
     return res.json({
       ok: true,
-      found: false,
-      status: 'none',
-      isPremium: false,
-      plan: 'start',
-      subscriptionEndDate: null,
-      telegramChatId: link?.telegramChatId || '',
+      found: resolved.found,
+      status: resolved.status,
+      isPremium: resolved.isPremium,
+      plan: resolved.isPremium ? 'pro' : 'start',
+      ...(resolved.days !== undefined ? { days: resolved.days } : {}),
+      subscriptionEndDate: resolved.subscriptionEndDate,
+      telegramChatId: resolved.telegramChatId,
+      ...(resolved.approvedAt !== undefined ? { approvedAt: resolved.approvedAt } : {}),
     });
   });
 }

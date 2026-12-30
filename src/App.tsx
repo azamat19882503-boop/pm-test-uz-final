@@ -110,6 +110,9 @@ export default function App() {
     }
   }, [activeView]);
 
+  const isSubscriptionActive =
+    isUserSubscriptionActive(progress.displayedUserProfile) || authState.isAdminUnlocked;
+
   useEffect(() => {
     const viewLabels: Record<AppView, string> = {
       home:
@@ -134,19 +137,18 @@ export default function App() {
       path,
       label: viewLabels[activeView] || activeView,
       eventType: 'page',
-      displayName: authState.userProfile?.displayName || authState.telegramSession?.displayName,
-      telegramId: authState.userProfile?.telegramChatId || authState.telegramSession?.telegramId,
-      subscriberStatus: authState.userProfile?.isPro || authState.telegramSession?.isPro ? 'active' : 'guest',
+      displayName: progress.displayedUserProfile?.displayName || authState.telegramSession?.displayName,
+      telegramId: progress.displayedUserProfile?.telegramChatId || authState.telegramSession?.telegramId,
+      subscriberStatus: isSubscriptionActive ? 'active' : 'guest',
     });
   }, [
     activeView,
     homeTab,
-    authState.userProfile?.displayName,
-    authState.userProfile?.telegramChatId,
-    authState.userProfile?.isPro,
+    isSubscriptionActive,
+    progress.displayedUserProfile?.displayName,
+    progress.displayedUserProfile?.telegramChatId,
     authState.telegramSession?.displayName,
     authState.telegramSession?.telegramId,
-    authState.telegramSession?.isPro,
   ]);
 
   const handleSelectHomeTab = useCallback((tab: HomeTab) => {
@@ -202,9 +204,6 @@ export default function App() {
       }),
     [questionsData, authState.authUser, authState.isAdmin, authState.userProfile, authState.setUserProfile],
   );
-
-  const isSubscriptionActive =
-    isUserSubscriptionActive(progress.displayedUserProfile) || authState.isAdminUnlocked;
 
   const isClosedForUser =
     systemGate.systemClosed && !isSubscriptionActive && !authState.isAdmin && !authState.showAdminUi;
@@ -411,7 +410,9 @@ export default function App() {
             onOpenLogin={() => setAuthModalOpen(true)}
             onOpenSubscription={openSubscriptionModal}
             onRefreshSubscriptionStatus={
-              authState.authUser ? authState.refreshSubscriptionStatus : undefined
+              authState.authUser || authState.telegramSession
+                ? authState.refreshSubscriptionStatus
+                : undefined
             }
             refreshingSubscription={authState.refreshingSubscription}
             onSignIn={authState.handleSignIn}

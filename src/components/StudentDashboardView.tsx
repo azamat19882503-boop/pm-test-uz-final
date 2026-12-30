@@ -17,9 +17,11 @@ import {
 import { getRankInfo, SUBJECT_LABELS } from '../lib/gamification.ts';
 import {
   DAILY_FREE_LIMIT,
+  formatSubscriptionEndDateUz,
   getDailyFreeUsage,
   isUserSubscriptionActive,
   PREMIUM_FEATURES,
+  resolveUserSubscriptionEndMs,
   type PremiumFeatureInfo,
 } from '../lib/accessControl.ts';
 import { isTelegramWebApp } from '../lib/telegramWebApp.ts';
@@ -236,6 +238,9 @@ export function StudentDashboardView({
   const medalsCount = computeMedalsCount(currentXp, currentStreak, completedIds.length);
 
   const isSubscriptionActive = isUserSubscriptionActive(userProfile) || isPremiumOverride;
+  const subscriptionEndLabel = isSubscriptionActive
+    ? formatSubscriptionEndDateUz(resolveUserSubscriptionEndMs(userProfile))
+    : '';
   const dailyFreeCompleted = useMemo(
     () => (userProfile?.uid ? getDailyFreeUsage(userProfile.uid).completedCount : 0),
     [userProfile?.uid],
@@ -355,6 +360,19 @@ export function StudentDashboardView({
               {' · '}
               <span className="tabular-nums">{completedIds.length} ta savol yechilgan</span>
             </p>
+            {isSubscriptionActive && (
+              <p className="inline-flex items-center gap-1.5 text-xs font-bold text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] rounded-lg px-2.5 py-1 mt-1">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#059669] shrink-0" />
+                <span>
+                  Obuna faol
+                  {subscriptionEndLabel && subscriptionEndLabel !== 'Cheksiz muddat'
+                    ? ` · ${subscriptionEndLabel} gacha`
+                    : subscriptionEndLabel === 'Cheksiz muddat'
+                      ? ' · Cheksiz muddat'
+                      : ''}
+                </span>
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5 lg:min-w-[400px]">
