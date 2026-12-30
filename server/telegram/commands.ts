@@ -239,95 +239,155 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
   }
   const adminToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const state = loadAdminState();
-  const cb = req.body?.callback_query;
-  if (cb && cb.from?.id && cb.data) {
-    await handleApprovalCallbackQuery(cb, adminToken, state);
-    flushPersistAdminState();
-    return res.json({ ok: true });
-  }
-  const msg = req.body?.message;
-  if (!msg) return res.json({ ok: true });
-  const fromName =
-    sanitizeString([msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '), 60) || 'Telegram';
-  const chatId = msg.chat?.id ? String(msg.chat.id) : '';
-
-  if (msg.poll && msg.poll.question) {
-    const options = Array.isArray(msg.poll.options)
-      ? msg.poll.options.slice(0, 4).map((o: { text?: string }) => sanitizeString(o?.text, 200) || '—')
-      : ['A', 'B', 'C', 'D'];
-    while (options.length < 4) options.push('—');
-    state.drafts.push({
-      id: `drf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-      source: 'quiz',
-      prompt: sanitizeString(msg.poll.question, 600),
-      options,
-      correctIndex: Math.max(0, Math.min(3, Number(msg.poll.correct_option_id) || 0)),
-      explanation: sanitizeString(msg.poll.explanation, 700),
-      subject: 'matematika',
-      fromName,
-      createdAt: Date.now(),
-    });
-    schedulePersistAdminState();
-    if (adminToken && chatId) {
-      callTelegramApi(adminToken, 'sendMessage', {
-        chat_id: chatId,
-        text: 'Viktorina savoli Telegram qoralamalari ro‘yxatiga qo‘shildi.',
-      }).catch(() => undefined);
+  try {
+    const cb = req.body?.callback_query;
+    if (cb && cb.from?.id && cb.data) {
+      const approvalHandled = await handleApprovalCallbackQuery(cb, adminToken, state);
+      if (!approvalHandled) {
+        await handleUserTariffCallbackQuery(cb, adminToken, state);
+      }
+      return res.json({ ok: true });
     }
-    return res.json({ ok: true });
-  }
+    const msg = req.body?.message;
+    if (!msg) return res.json({ ok: true });
+    const fromName =
+      sanitizeString([msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '), 60) || 'Telegram';
+    const chatId = msg.chat?.id ? String(msg.chat.id) : '';
+    const senderId = String(msg.from?.id ?? '').replace(/[^\d]/g, '');
+    const isAdminCaller = Boolean(senderId && getAdminIdList(state).includes(senderId));
 
-  const text = sanitizeString(msg.text || msg.caption, 600);
-  if (text.startsWith('/start') && adminToken && chatId) {
-    const subHandled = await handleSubStartDeepLink(text, msg.from || {}, adminToken, state);
-    if (subHandled) return res.json({ ok: true });
-    const webAppUrl = resolvePublicOrigin(req);
-    const loginApproved = approvePendingTelegramLogin(text, msg.from);
-    const isAdminCaller = getAdminIdList(state).includes(chatId);
-    const hasActiveSub = isSubscriberActive(state.subscribers[chatId]);
-    const canShowWebApp = Boolean(webAppUrl && (isAdminCaller || hasActiveSub));
-    if (!canShowWebApp) {
-      await resetChatMenuButtonToDefault(adminToken, chatId);
+    if (msg.poll && msg.poll.question) {
+      const options = Array.isArray(msg.poll.options)
+        ? msg.poll.options.slice(0, 4).map((o: { text?: string }) => sanitizeString(o?.text, 200) || '—')
+        : ['A', 'B', 'C', 'D'];
+      while (options.length < 4) options.push('—');
+      state.drafts.push({
+        id: `drf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        source: 'quiz',
+        prompt: sanitizeString(msg.poll.question, 600),
+        options,
+        correctIndex: Math.max(0, Math.min(3, Number(msg.poll.correct_option_id) || 0)),
+        explanation: sanitizeString(msg.poll.explanation, 700),
+        subject: 'matematika',
+        fromName,
+        createdAt: Date.now(),
+      });
+      schedulePersistAdminState();
+      if (adminToken && chatId) {
+        callTelegramApi(adminToken, 'sendMessage', {
+          chat_id: chatId,
+          text: 'Viktorina savoli Telegram qoralamalari ro‘yxatiga qo‘shildi.',
+        }).catch(() => undefined);
+      }
+      return res.json({ ok: true });
     }
-    const replyMarkup = canShowWebApp
-      ? {
-          inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: webAppUrl } }]],
+
+    if (msg.contact && msg.contact.phone_number && !isAdminCaller && senderId && /^\d{5,20}$/.test(senderId)) {
+      if (!msg.contact.user_id || String(msg.contact.user_id) === senderId) {
+        const phone = sanitizeString(String(msg.contact.phone_number).replace(/[^\d+\s-]/g, ''), 24);
+        const username = sanitizeString(msg.from?.username || '', 40)
+          .replace(/^@+/, '')
+          .replace(/[^A-Za-z0-9_]/g, '');
+        const existing = state.subscribers[senderId];
+        const now = Date.now();
+        state.subscribers[senderId] = {
+          telegramId: senderId,
+          fullName: fromName,
+          username,
+          plan: existing?.plan || '30d',
+          status: existing?.status === 'active' ? 'active' : existing?.status || 'pending',
+          amountUzs: existing?.amountUzs || PLAN_PRICES['30d'],
+          createdAt: existing?.createdAt || now,
+          updatedAt: now,
+          expiresAt: existing?.expiresAt ?? null,
+          accessCode: existing?.accessCode || '',
+          deviceLabel: existing?.deviceLabel || '',
+          receiptNote: existing?.receiptNote || 'Kontakt ulashildi',
+          receiptFileId: existing?.receiptFileId,
+          receiptImageDataUrl: existing?.receiptImageDataUrl,
+          source: existing?.source || 'telegram',
+          contact: phone,
+          siteUserId: existing?.siteUserId,
+          discountEligible: existing?.discountEligible ?? true,
+        };
+        schedulePersistAdminState();
+        if (adminToken) {
+          await callTelegramApi(adminToken, 'sendMessage', {
+            chat_id: senderId,
+            text: `Rahmat, ${fromName}! Kontaktingiz qabul qilindi.`,
+            reply_markup: { remove_keyboard: true },
+          }).catch(() => undefined);
+          await sendSubTariffMenu(adminToken, senderId, 'Quyidagi obuna tariflaridan birini tanlang:');
         }
-      : undefined;
-    const welcomeText = loginApproved
-      ? canShowWebApp
-        ? `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi. Quyidagi tugma orqali saytni Telegram ichida ham ochishingiz mumkin:`
-        : `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi.`
-      : canShowWebApp
-        ? `Salom, ${fromName}! PM-Ustoz platformasini ochish uchun quyidagi tugmani bosing.\n\nShuningdek, menga istalgan Quiz yoki matnli savolni forward qilsangiz, u avtomatik Admin paneldagi "Telegramdan kelganlar" qoralamalariga tushadi.`
-        : `Salom, ${fromName}! Menga istalgan Quiz yoki matnli savolni forward qilsangiz, u avtomatik Admin paneldagi "Telegramdan kelganlar" qoralamalariga tushadi.`;
-    callTelegramApi(adminToken, 'sendMessage', {
-      chat_id: chatId,
-      text: welcomeText,
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-    }).catch(() => undefined);
-    return res.json({ ok: true });
-  }
+      }
+      return res.json({ ok: true });
+    }
 
-  if (text.length >= 10 && !text.startsWith('/')) {
-    state.drafts.push({
-      id: `drf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-      source: msg.photo ? 'photo' : 'text',
-      prompt: text,
-      options: ['A', 'B', 'C', 'D'],
-      correctIndex: 0,
-      explanation: '',
-      subject: 'matematika',
-      fromName,
-      createdAt: Date.now(),
-    });
-    schedulePersistAdminState();
-    if (adminToken && chatId) {
+    const docMime = String(msg.document?.mime_type || '').toLowerCase();
+    const isReceiptDocument = Boolean(
+      msg.document?.file_id && (docMime.startsWith('image/') || docMime === 'application/pdf'),
+    );
+    const hasPhoto = Array.isArray(msg.photo) && msg.photo.length > 0;
+
+    // Route photos/PDFs from non-admin users to receipt processing so single-bot setups never drop receipts
+    if (!isAdminCaller && (hasPhoto || isReceiptDocument)) {
+      await handleReceiptPhotoMessage(msg, adminToken, state);
+      return res.json({ ok: true });
+    }
+
+    const text = sanitizeString(msg.text || msg.caption, 600);
+    if (text.startsWith('/start') && adminToken && chatId) {
+      const subHandled = await handleSubStartDeepLink(text, msg.from || {}, adminToken, state);
+      if (subHandled) return res.json({ ok: true });
+      const webAppUrl = resolvePublicOrigin(req);
+      const loginApproved = approvePendingTelegramLogin(text, msg.from);
+      const hasActiveSub = isSubscriberActive(state.subscribers[chatId]);
+      const canShowWebApp = Boolean(webAppUrl && (isAdminCaller || hasActiveSub));
+      if (!canShowWebApp) {
+        await resetChatMenuButtonToDefault(adminToken, chatId);
+      }
+      const replyMarkup = canShowWebApp
+        ? {
+            inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: webAppUrl } }]],
+          }
+        : undefined;
+      const welcomeText = loginApproved
+        ? canShowWebApp
+          ? `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi. Quyidagi tugma orqali saytni Telegram ichida ham ochishingiz mumkin:`
+          : `Salom, ${fromName}! Brauzerdagi PM-Ustoz kirishingiz tasdiqlandi.`
+        : canShowWebApp
+          ? `Salom, ${fromName}! PM-Ustoz platformasini ochish uchun quyidagi tugmani bosing.\n\nShuningdek, menga istalgan Quiz yoki matnli savolni forward qilsangiz, u avtomatik Admin paneldagi "Telegramdan kelganlar" qoralamalariga tushadi.`
+          : `Salom, ${fromName}! To‘lov cheki skrinshotini shu yerga yuboring yoki savol matnini forward qiling.`;
       callTelegramApi(adminToken, 'sendMessage', {
         chat_id: chatId,
-        text: 'Savol qoralamasi saqlandi. Admin panel → Telegram markazi orqali tasdiqlashingiz mumkin.',
+        text: welcomeText,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       }).catch(() => undefined);
+      return res.json({ ok: true });
     }
+
+    if (text.length >= 10 && !text.startsWith('/')) {
+      state.drafts.push({
+        id: `drf_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        source: hasPhoto ? 'photo' : 'text',
+        prompt: text,
+        options: ['A', 'B', 'C', 'D'],
+        correctIndex: 0,
+        explanation: '',
+        subject: 'matematika',
+        fromName,
+        createdAt: Date.now(),
+      });
+      schedulePersistAdminState();
+      if (adminToken && chatId) {
+        callTelegramApi(adminToken, 'sendMessage', {
+          chat_id: chatId,
+          text: 'Savol qoralamasi saqlandi. Admin panel → Telegram markazi orqali tasdiqlashingiz mumkin.',
+        }).catch(() => undefined);
+      }
+    }
+    return res.json({ ok: true });
+  } finally {
+    flushPersistAdminState();
   }
-  return res.json({ ok: true });
 }

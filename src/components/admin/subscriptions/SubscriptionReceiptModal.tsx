@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, X } from 'lucide-react';
+import { CheckCircle2, FileText, Loader2, X } from 'lucide-react';
 import type { SubPlan, TelegramSubscriberItem } from '../types';
+import { adminFetch } from '../../../lib/adminApi.ts';
 import { isValidSafeDataUrl } from '../../../lib/visualSanitizer.ts';
 import { formatDateTime, PLAN_LABELS, planActivateLabel } from './subscriptionHelpers.ts';
 
@@ -20,10 +21,60 @@ export function SubscriptionReceiptModal({
   onActivate,
 }: SubscriptionReceiptModalProps) {
   const [modalPlan, setModalPlan] = useState<SubPlan>(subscriber.plan);
+  const [tgFileUrl, setTgFileUrl] = useState('');
+  const [tgFileMime, setTgFileMime] = useState('');
+  const [tgFileLoading, setTgFileLoading] = useState(false);
+  const [tgFileError, setTgFileError] = useState('');
+
+  const hasInlineImg = isValidSafeDataUrl(subscriber.receiptImageDataUrl, 220_000);
 
   useEffect(() => {
     setModalPlan(subscriber.plan);
   }, [subscriber]);
+
+  useEffect(() => {
+    if (hasInlineImg || !subscriber.receiptFileId) {
+      setTgFileUrl('');
+      setTgFileMime('');
+      setTgFileError('');
+      setTgFileLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    let objectUrl = '';
+    setTgFileLoading(true);
+    setTgFileError('');
+    setTgFileUrl('');
+    setTgFileMime('');
+
+    adminFetch(`/api/admin/telegram/receipt-file/${encodeURIComponent(subscriber.receiptFileId)}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(data.error || 'Telegramdan chek rasmini yuklab bo‘lmadi.');
+        }
+        const blob = await res.blob();
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setTgFileMime(blob.type || res.headers.get('content-type') || '');
+        setTgFileUrl(objectUrl);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setTgFileError(
+          err instanceof Error ? err.message : 'Telegramdan chek rasmini yuklab bo‘lmadi.',
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setTgFileLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [hasInlineImg, subscriber.receiptFileId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -61,7 +112,7 @@ export function SubscriptionReceiptModal({
           </button>
         </div>
 
-        {isValidSafeDataUrl(subscriber.receiptImageDataUrl, 220_000) ? (
+        {hasInlineImg ? (
           <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-2 flex items-center justify-center">
             <img
               src={subscriber.receiptImageDataUrl}
@@ -69,9 +120,38 @@ export function SubscriptionReceiptModal({
               className="max-h-[340px] w-auto max-w-full rounded-lg object-contain bg-white"
             />
           </div>
+        ) : tgFileLoading ? (
+          <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-6 flex items-center justify-center gap-2 text-[12.5px] text-[#475569]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
+            <span>Chek Telegramdan yuklanmoqda...</span>
+          </div>
+        ) : tgFileUrl ? (
+          tgFileMime.includes('pdf') ? (
+            <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-[13px] font-semibold text-[#0F1E3A]">
+                <FileText className="h-5 w-5 text-[#2563EB] shrink-0" />
+                <span>PDF to‘lov cheki</span>
+              </div>
+              <a
+                href={tgFileUrl}
+                download={`chek-${subscriber.telegramId}.pdf`}
+                className="px-3 py-1.5 rounded-lg bg-[#2563EB] text-white text-[12px] font-semibold hover:bg-[#1D4ED8]"
+              >
+                Yuklab olish
+              </a>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-2 flex items-center justify-center">
+              <img
+                src={tgFileUrl}
+                alt="Telegram orqali yuborilgan to‘lov cheki"
+                className="max-h-[340px] w-auto max-w-full rounded-lg object-contain bg-white"
+              />
+            </div>
+          )
         ) : (
           <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFD] p-4 text-center text-[12.5px] text-[#64748B]">
-            Skrinshot rasmi saytga yuklanmagan.
+            {tgFileError || 'Skrinshot rasmi saytga yuklanmagan.'}
             {subscriber.receiptFileId && (
               <div className="mt-1.5 text-[11px] font-mono break-all text-[#475569]">
                 Telegram File ID: {subscriber.receiptFileId}

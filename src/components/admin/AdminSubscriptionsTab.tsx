@@ -50,6 +50,19 @@ export function AdminSubscriptionsTab({
   const [notice, setNotice] = useState('');
   const [copiedCode, setCopiedCode] = useState('');
   const [receiptModal, setReceiptModal] = useState<TelegramSubscriberItem | null>(null);
+  const [webhookInfo, setWebhookInfo] = useState<{
+    storageMode: string;
+    adminIdsCount: number;
+    webhookSecretConfigured: boolean;
+    sharedBotToken: boolean;
+    subBot: {
+      ok: boolean;
+      url?: string;
+      pendingUpdateCount?: number;
+      lastErrorMessage?: string;
+      error?: string;
+    } | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!cfgDirtyRef.current) {
@@ -398,59 +411,146 @@ export function AdminSubscriptionsTab({
       )}
 
       {/* Separate Subscription Bot Status Bar */}
-      <div className="rounded-2xl border border-[#DCE6F5] bg-white px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold text-[#0F1E3A]">
-            <span>Alohida obuna boti ({cfg.subBotUsername})</span>
-            <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
-            <span className={botStatus.subBotConfigured ? 'text-[#15803D]' : 'text-[#B45309]'}>
-              {botStatus.subBotConfigured ? 'Token ulangan' : 'Token kutilmoqda'}
-            </span>
+      <div className="rounded-2xl border border-[#DCE6F5] bg-white px-5 py-4 space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold text-[#0F1E3A]">
+              <span>Alohida obuna boti ({cfg.subBotUsername})</span>
+              <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+              <span className={botStatus.subBotConfigured ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                {botStatus.subBotConfigured ? 'Token ulangan' : 'Token kutilmoqda'}
+              </span>
+            </div>
+            <p className="text-[12px] text-[#5B6B82] mt-0.5">
+              Foydalanuvchilar sayt yoki Telegram orqali yuborgan chek skrinshotlari (rasm va PDF) shu botga inline tasdiqlash tugmalari bilan keladi.
+            </p>
+            <p className="text-[11.5px] font-mono text-[#64748B] mt-1">
+              Webhook: /api/telegram-webhook
+            </p>
           </div>
-          <p className="text-[12px] text-[#5B6B82] mt-0.5">
-            Foydalanuvchilar sayt yoki Telegram orqali yuborgan chek skrinshotlari (rasm va PDF) shu botga inline tasdiqlash tugmalari bilan keladi.
-          </p>
-          <p className="text-[11.5px] font-mono text-[#64748B] mt-1">
-            Webhook: /api/telegram/sub-webhook
-          </p>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setNotice('');
+                try {
+                  const res = await adminFetch('/api/admin/telegram/webhook-info');
+                  const data = (await res.json().catch(() => null)) as {
+                    error?: string;
+                    storageMode?: string;
+                    adminIdsCount?: number;
+                    webhookSecretConfigured?: boolean;
+                    sharedBotToken?: boolean;
+                    subBot?: {
+                      ok: boolean;
+                      url?: string;
+                      pendingUpdateCount?: number;
+                      lastErrorMessage?: string;
+                      error?: string;
+                    } | null;
+                  } | null;
+                  if (!res.ok || !data) {
+                    setNotice(data?.error || 'Webhook holatini tekshirib bo‘lmadi.');
+                  } else {
+                    setWebhookInfo({
+                      storageMode: data.storageMode || 'unknown',
+                      adminIdsCount: Number(data.adminIdsCount) || 0,
+                      webhookSecretConfigured: Boolean(data.webhookSecretConfigured),
+                      sharedBotToken: Boolean(data.sharedBotToken),
+                      subBot: data.subBot || null,
+                    });
+                  }
+                } catch {
+                  setNotice('Server bilan bog‘lanishda xatolik.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-xl border border-[#D4E0F0] bg-[#F8FAFD] hover:bg-[#EFF6FF] text-[12.5px] font-semibold text-[#1E293B] whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              Holatni tekshirish
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setNotice('');
+                try {
+                  const res = await adminFetch('/api/admin/telegram/connect-webhooks', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({}),
+                  });
+                  const data = (await res.json().catch(() => null)) as {
+                    error?: string;
+                    results?: { subBot?: { ok: boolean; message: string }; adminBot?: { ok: boolean; message: string } };
+                  } | null;
+                  if (!res.ok) {
+                    setNotice(data?.error || 'Webhookni ulashda xatolik yuz berdi.');
+                  } else {
+                    const subRes = data?.results?.subBot;
+                    const adminRes = data?.results?.adminBot;
+                    setNotice(
+                      subRes
+                        ? `Obuna boti: ${subRes.message}`
+                        : adminRes
+                          ? `Asosiy bot: ${adminRes.message}`
+                          : 'Webhook holati yangilandi.',
+                    );
+                  }
+                  onRefresh();
+                } catch {
+                  setNotice('Server bilan bog‘lanishda xatolik.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl border border-[#D4E0F0] bg-white hover:bg-[#F4F8FD] text-[12.5px] font-semibold text-[#1E293B] whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              Webhookni ulash
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            setNotice('');
-            try {
-              const res = await adminFetch('/api/admin/telegram/connect-webhooks', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({}),
-              });
-              const data = (await res.json().catch(() => null)) as {
-                error?: string;
-                results?: { subBot?: { ok: boolean; message: string } };
-              } | null;
-              if (!res.ok) {
-                setNotice(data?.error || 'Webhookni ulashda xatolik yuz berdi.');
-              } else {
-                const subRes = data?.results?.subBot;
-                setNotice(
-                  subRes
-                    ? `Obuna boti: ${subRes.message}`
-                    : 'Webhook holati yangilandi.',
-                );
-              }
-              onRefresh();
-            } catch {
-              setNotice('Server bilan bog‘lanishda xatolik.');
-            } finally {
-              setBusy(false);
-            }
-          }}
-          className="px-4 py-2 rounded-xl border border-[#D4E0F0] bg-white hover:bg-[#F4F8FD] text-[12.5px] font-semibold text-[#1E293B] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-        >
-          Webhookni ulash
-        </button>
+
+        {webhookInfo && (
+          <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-3 text-[12px] text-[#334155] space-y-1">
+            <div>
+              <strong>Saqlash rejimi:</strong>{' '}
+              <span className={webhookInfo.storageMode === 'tmp-ephemeral' ? 'text-[#B91C1C] font-bold' : 'text-[#15803D] font-semibold'}>
+                {webhookInfo.storageMode}
+              </span>
+              {webhookInfo.storageMode === 'tmp-ephemeral' && ' (diqqat: serverless /tmp ma’lumotlarni saqlamaydi — Cloud SQL yoki Upstash Redis ulang)'}
+            </div>
+            <div>
+              <strong>Admin Telegram ID lar soni:</strong>{' '}
+              <span className={webhookInfo.adminIdsCount > 0 ? 'font-semibold text-[#15803D]' : 'font-bold text-[#B91C1C]'}>
+                {webhookInfo.adminIdsCount}
+              </span>
+              {webhookInfo.adminIdsCount === 0 && ' (TELEGRAM_ADMIN_IDS sozlanmagan — cheklar Telegramga bormaydi)'}
+            </div>
+            <div>
+              <strong>Obuna boti webhook:</strong>{' '}
+              {webhookInfo.subBot
+                ? webhookInfo.subBot.ok
+                  ? webhookInfo.subBot.url || 'Ulanmagan'
+                  : `Xato: ${webhookInfo.subBot.error || 'noma’lum'}`
+                : 'Token sozlanmagan'}
+            </div>
+            {webhookInfo.subBot?.ok && (
+              <div>
+                <strong>Navbatdagi xabarlar:</strong> {webhookInfo.subBot.pendingUpdateCount ?? 0}
+                {webhookInfo.subBot.lastErrorMessage && (
+                  <span className="ml-2 text-[#B91C1C] font-semibold">
+                    · Oxirgi xato: {webhookInfo.subBot.lastErrorMessage}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Top 3 KPI Cards */}

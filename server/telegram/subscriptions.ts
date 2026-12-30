@@ -493,11 +493,17 @@ export async function forwardWebReceiptToSubBot(opts: {
   schedulePersistAdminState();
 
   if (!botToken) {
+    console.warn('Web receipt saved, but neither TELEGRAM_SUB_BOT_TOKEN nor TELEGRAM_BOT_TOKEN is configured.');
     flushPersistAdminState();
     return { deliveredAdmins: 0, usedSeparateSubBot };
   }
 
   const adminIds = getAdminIdList(opts.state);
+  if (adminIds.length === 0) {
+    console.warn('Web receipt saved, but no admin Telegram IDs are configured (TELEGRAM_ADMIN_IDS / botConfig.adminTelegramIds).');
+    flushPersistAdminState();
+    return { deliveredAdmins: 0, usedSeparateSubBot };
+  }
   const contactLine = opts.contact || (opts.username ? `@${opts.username}` : 'kiritilmagan');
   const captionLines = [
     '🧾 Yangi to‘lov cheki (sayt orqali)!',
@@ -532,14 +538,24 @@ export async function forwardWebReceiptToSubBot(opts: {
         replyMarkup,
       );
       sent = photoRes.ok;
+      if (!sent) {
+        console.warn(`Failed to send web receipt photo to admin ${aid}:`, photoRes.description || 'unknown error');
+      }
     }
     if (!sent) {
       const msgRes = await callTelegramApi(botToken, 'sendMessage', {
         chat_id: aid,
         text: caption,
         reply_markup: replyMarkup,
-      }).catch(() => ({ ok: false }));
+      }).catch((err: unknown) => ({
+        ok: false,
+        status: 0,
+        description: err instanceof Error ? err.message : 'network error',
+      }));
       sent = Boolean(msgRes.ok);
+      if (!sent) {
+        console.warn(`Failed to send web receipt message to admin ${aid}:`, msgRes.description || `HTTP ${msgRes.status}`);
+      }
     }
     if (sent) deliveredAdmins += 1;
   }
@@ -697,15 +713,21 @@ export async function handleReceiptPhotoMessage(
     createdAt: prevAppr?.createdAt || now,
     updatedAt: now,
   };
-  schedulePersistAdminState();
+  flushPersistAdminState();
 
   if (botToken) {
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
       text: 'Chekingiz qabul qilindi! Administrator tekshirgandan so‘ng obunangiz avtomatik faollashtiriladi va sizga xabar yuboriladi.',
-    }).catch(() => undefined);
+    }).catch((err: unknown) => {
+      console.warn(`Failed to acknowledge receipt to user ${tgId}:`, err instanceof Error ? err.message : 'network error');
+    });
 
     const adminIds = getAdminIdList(state);
+    if (adminIds.length === 0) {
+      console.warn('Telegram receipt saved, but no admin Telegram IDs are configured (TELEGRAM_ADMIN_IDS / botConfig.adminTelegramIds).');
+      return true;
+    }
     const activeApproval = state.pendingApprovals[approvalKey];
     const planLabel = PLAN_LABELS_UZ[activeApproval?.plan || paidPlan];
     const targetDays = activeApproval?.days || days;
@@ -735,25 +757,44 @@ export async function handleReceiptPhotoMessage(
             chat_id: aid,
             photo: fileId,
             caption: captionLines.join('\n').slice(0, 1000),
-            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-          }).catch(() => ({ ok: false }));
+            reply_markup: replyMarkup,
+          }).catch((err: unknown) => ({
+            ok: false,
+            status: 0,
+            description: err instanceof Error ? err.message : 'network error',
+          }));
           if (photoRes.ok) continue;
+          console.warn(`Failed to forward receipt photo to admin ${aid}:`, photoRes.description || `HTTP ${photoRes.status}`);
         } else {
           const docRes = await callTelegramApi(botToken, 'sendDocument', {
             chat_id: aid,
             document: fileId,
             caption: captionLines.join('\n').slice(0, 1000),
-            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-          }).catch(() => ({ ok: false }));
+            reply_markup: replyMarkup,
+          }).catch((err: unknown) => ({
+            ok: false,
+            status: 0,
+            description: err instanceof Error ? err.message : 'network error',
+          }));
           if (docRes.ok) continue;
+          console.warn(`Failed to forward receipt document to admin ${aid}:`, docRes.description || `HTTP ${docRes.status}`);
         }
       }
-      await callTelegramApi(botToken, 'sendMessage', {
+      const msgRes = await callTelegramApi(botToken, 'sendMessage', {
         chat_id: aid,
         text: captionLines.join('\n'),
-        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-      }).catch(() => undefined);
+        reply_markup: replyMarkup,
+      }).catch((err: unknown) => ({
+        ok: false,
+        status: 0,
+        description: err instanceof Error ? err.message : 'network error',
+      }));
+      if (!msgRes.ok) {
+        console.warn(`Failed to forward receipt notification to admin ${aid}:`, msgRes.description || `HTTP ${msgRes.status}`);
+      }
     }
+  } else {
+    console.warn('Telegram receipt saved, but botToken is empty.');
   }
   return true;
 }

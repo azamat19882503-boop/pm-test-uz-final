@@ -3,6 +3,8 @@ import type { Express, Request, Response } from 'express';
 import {
   callTelegramApi,
   createRateLimiter,
+  getAdminIdList,
+  getAdminStateStorageMode,
   isValidSafeId,
   loadAdminState,
   normalizeTelegramTarget,
@@ -622,6 +624,122 @@ export function registerTelegramAdminRoutes(app: Express): void {
     return res.json({ ok: true });
   });
 
+  // Authenticated proxy to preview Telegram receipt photos/PDFs inside Admin Panel without exposing bot token
+  app.get('/api/admin/telegram/receipt-file/:fileId', async (req: Request, res: Response) => {
+    const fileId = sanitizeString(req.params.fileId, 200);
+    if (!/^[A-Za-z0-9_-]{10,200}$/.test(fileId)) {
+      return res.status(400).json({ error: 'Noto‘g‘ri fayl ID.' });
+    }
+    const tokens = [
+      (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim(),
+      (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+    ].filter((t, i, arr) => t.length > 0 && arr.indexOf(t) === i);
+    if (tokens.length === 0) {
+      return res.status(503).json({ error: 'Telegram bot token sozlanmagan.' });
+    }
+
+    const ALLOWED_EXT_MIME: Record<string, string> = {
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+      pdf: 'application/pdf',
+    };
+
+    for (const token of tokens) {
+      const info = await callTelegramApi(token, 'getFile', { file_id: fileId }).catch(() => ({
+        ok: false,
+        status: 500,
+        result: undefined,
+      }));
+      const rawPath =
+        info.ok && info.result && typeof info.result === 'object'
+          ? String((info.result as { file_path?: unknown }).file_path || '')
+          : '';
+      if (!rawPath || rawPath.includes('..') || rawPath.startsWith('/') || !/^[A-Za-z0-9_./-]{1,200}$/.test(rawPath)) {
+        continue;
+      }
+
+      const ext = rawPath.split('.').pop()?.toLowerCase() || '';
+      const safeMime = ALLOWED_EXT_MIME[ext];
+      if (!safeMime) {
+        return res.status(415).json({ error: 'Qo‘llab-quvvatlanmaydigan fayl formati.' });
+      }
+
+      try {
+        const fileRes = await fetch(`https://api.telegram.org/file/bot${token}/${rawPath}`, {
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!fileRes.ok) continue;
+        const arrBuf = await fileRes.arrayBuffer();
+        if (arrBuf.byteLength === 0 || arrBuf.byteLength > 5 * 1024 * 1024) {
+          return res.status(413).json({ error: 'Chek fayli hajmi juda katta.' });
+        }
+        res.setHeader('Content-Type', safeMime);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        return res.send(Buffer.from(arrBuf));
+      } catch {
+        continue;
+      }
+    }
+
+    return res.status(404).json({
+      error: 'Telegramdan chek rasmini yuklab bo‘lmadi (fayl eskirgan yoki bot tokeni mos emas).',
+    });
+  });
+
+  // Safe non-secret webhook diagnostics for Admin Panel
+  app.get('/api/admin/telegram/webhook-info', async (_req: Request, res: Response) => {
+    const state = loadAdminState();
+    const adminIds = getAdminIdList(state);
+    const adminToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim();
+
+    const inspectBot = async (token: string) => {
+      if (!token) return null;
+      const r = await callTelegramApi(token, 'getWebhookInfo', {}).catch(() => ({
+        ok: false,
+        status: 500,
+        description: 'Tarmoq xatosi',
+        result: undefined,
+      }));
+      if (!r.ok || !r.result || typeof r.result !== 'object') {
+        return { ok: false, error: r.description || `HTTP ${r.status}` };
+      }
+      const info = r.result as {
+        url?: string;
+        pending_update_count?: number;
+        last_error_date?: number;
+        last_error_message?: string;
+      };
+      return {
+        ok: true,
+        url: typeof info.url === 'string' ? info.url : '',
+        pendingUpdateCount: Number(info.pending_update_count) || 0,
+        lastErrorDate: typeof info.last_error_date === 'number' ? info.last_error_date : null,
+        lastErrorMessage:
+          typeof info.last_error_message === 'string' ? info.last_error_message.slice(0, 200) : '',
+      };
+    };
+
+    const sameToken = Boolean(adminToken && subToken && adminToken === subToken);
+    const [adminBot, subBot] = await Promise.all([
+      inspectBot(adminToken),
+      sameToken ? Promise.resolve(null) : inspectBot(subToken),
+    ]);
+
+    return res.json({
+      ok: true,
+      storageMode: getAdminStateStorageMode(),
+      adminIdsCount: adminIds.length,
+      webhookSecretConfigured: Boolean((process.env.TELEGRAM_WEBHOOK_SECRET || '').trim()),
+      sharedBotToken: sameToken,
+      adminBot,
+      subBot: sameToken ? adminBot : subBot,
+    });
+  });
+
   // Connect Telegram Webhooks using server environment tokens ONLY
   app.post('/api/admin/telegram/connect-webhooks', async (req: Request, res: Response) => {
     const origin = resolvePublicOrigin(req);
@@ -632,15 +750,40 @@ export function registerTelegramAdminRoutes(app: Express): void {
     }
     const adminToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim();
+    const sameToken = Boolean(adminToken && subToken && adminToken === subToken);
     const results: Record<string, { ok: boolean; message: string }> = {};
 
     const webhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
-    const secretPayload = webhookSecret ? { secret_token: webhookSecret } : {};
+    const commonPayload = {
+      allowed_updates: ['message', 'callback_query', 'poll'],
+      ...(webhookSecret ? { secret_token: webhookSecret } : {}),
+    };
+
+    if (sameToken) {
+      const targetUrl = `${origin}/api/telegram-webhook`;
+      const r = await callTelegramApi(subToken, 'setWebhook', {
+        url: targetUrl,
+        ...commonPayload,
+      }).catch(() => ({ ok: false, status: 500, description: 'Tarmoq xatosi' }));
+      if (r.ok) {
+        await callTelegramApi(subToken, 'setChatMenuButton', {
+          menu_button: { type: 'default' },
+        }).catch(() => undefined);
+      }
+      const status = {
+        ok: r.ok,
+        message: r.ok ? `Ulandi (${targetUrl})` : r.description || `Xato (${r.status})`,
+      };
+      results.adminBot = status;
+      results.subBot = status;
+      return res.json({ ok: true, results });
+    }
 
     if (adminToken) {
+      const targetUrl = `${origin}/api/telegram/admin-webhook`;
       const r = await callTelegramApi(adminToken, 'setWebhook', {
-        url: `${origin}/api/telegram/admin-webhook`,
-        ...secretPayload,
+        url: targetUrl,
+        ...commonPayload,
       }).catch(() => ({ ok: false, status: 500, description: 'Tarmoq xatosi' }));
       if (r.ok) {
         await callTelegramApi(adminToken, 'setChatMenuButton', {
@@ -649,16 +792,17 @@ export function registerTelegramAdminRoutes(app: Express): void {
       }
       results.adminBot = {
         ok: r.ok,
-        message: r.ok ? 'Ulandi' : r.description || `Xato (${r.status})`,
+        message: r.ok ? `Ulandi (${targetUrl})` : r.description || `Xato (${r.status})`,
       };
     } else {
       results.adminBot = { ok: false, message: 'TELEGRAM_BOT_TOKEN sozlanmagan' };
     }
 
     if (subToken) {
+      const targetUrl = `${origin}/api/telegram-webhook`;
       const r = await callTelegramApi(subToken, 'setWebhook', {
-        url: `${origin}/api/telegram-webhook`,
-        ...secretPayload,
+        url: targetUrl,
+        ...commonPayload,
       }).catch(() => ({ ok: false, status: 500, description: 'Tarmoq xatosi' }));
       if (r.ok) {
         await callTelegramApi(subToken, 'setChatMenuButton', {
@@ -667,7 +811,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
       }
       results.subBot = {
         ok: r.ok,
-        message: r.ok ? 'Ulandi' : r.description || `Xato (${r.status})`,
+        message: r.ok ? `Ulandi (${targetUrl})` : r.description || `Xato (${r.status})`,
       };
     } else {
       results.subBot = { ok: false, message: 'TELEGRAM_SUB_BOT_TOKEN sozlanmagan' };
