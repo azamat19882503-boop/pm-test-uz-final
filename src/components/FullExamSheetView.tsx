@@ -22,9 +22,19 @@ import { ExamMobileDrawer, ExamSidebarPalette } from './exam/ExamSidebarPalette.
 interface FullExamSheetViewProps {
   questions: Question[];
   onAddXp?: (xp: number) => void;
+  onExamCompleted?: (result: {
+    section: string;
+    correctCount: number;
+    totalQuestions: number;
+    durationSeconds: number;
+  }) => void;
 }
 
-export function FullExamSheetView({ questions, onAddXp }: FullExamSheetViewProps) {
+export function FullExamSheetView({
+  questions,
+  onAddXp,
+  onExamCompleted,
+}: FullExamSheetViewProps) {
   const [mode, setMode] = useState<'list' | 'exam'>('list');
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
   const [activeCardId, setActiveCardId] = useState<string>(EXAM_CARDS[0].id);
@@ -164,8 +174,28 @@ export function FullExamSheetView({ questions, onAddXp }: FullExamSheetViewProps
       onAddXp(correct * 5);
     }
 
+    if (onExamCompleted && examQuestions.length > 0) {
+      const variantSuffix = activeConfig.multiVariant ? ` (${effectiveVariant}-variant)` : '';
+      const elapsedSec = Math.max(0, activeConfig.durationMinutes * 60 - secondsLeft);
+      onExamCompleted({
+        section: `${activeConfig.stage}-bosqich: ${activeConfig.title}${variantSuffix}`.slice(0, 80),
+        correctCount: correct,
+        totalQuestions: examQuestions.length,
+        durationSeconds: elapsedSec,
+      });
+    }
+
     topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [answers, attemptStorageKey, examQuestions, onAddXp]);
+  }, [
+    activeConfig,
+    answers,
+    attemptStorageKey,
+    effectiveVariant,
+    examQuestions,
+    onAddXp,
+    onExamCompleted,
+    secondsLeft,
+  ]);
 
   const handleFinishClick = () => {
     if (submitted) return;

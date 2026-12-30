@@ -129,13 +129,15 @@ export async function fetchAdminUids(opts?: { forceRefresh?: boolean }): Promise
 }
 
 export async function grantAdminRoleInDb(uid: string, email: string, grantedBy: string): Promise<void> {
-  void email;
-  void grantedBy;
   const safeUid = uid.trim();
+  const safeEmail = email.trim().toLowerCase().slice(0, 160);
+  const safeGrantedBy = (grantedBy.trim() || 'admin').slice(0, 160);
   const path = `admins/${safeUid}`;
   try {
     await setDoc(doc(db, 'admins', safeUid), {
       uid: safeUid,
+      email: safeEmail,
+      grantedBy: safeGrantedBy,
       createdAt: serverTimestamp(),
     });
     invalidateTtlCache(CACHE_ADMIN_UIDS_KEY);

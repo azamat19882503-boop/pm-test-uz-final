@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Award,
   CheckCircle2,
@@ -23,6 +23,7 @@ import {
   getDuelTrialQuestions,
   saveDuelTrialQuestions,
 } from '../lib/accessControl.ts';
+import { readJsonSafe } from '../lib/http.ts';
 import { ShareButton } from './ShareButton.tsx';
 
 export type ArenaTab = 'duel' | 'olympiad' | 'ranking' | 'leagues';
@@ -111,15 +112,63 @@ function getLeagueFromXp(xp: number): LeagueTier {
   return 'bronza';
 }
 
-function getNextSundayTashkentCountdown(nowMs: number) {
+interface PublicOlympiadState {
+  isOpen: boolean;
+  title: string;
+  nextScheduleLabel: string;
+  lastPublishedAt: number | null;
+  topParticipants: Array<{ name: string; scorePercent: number; correct: number; total: number }>;
+}
+
+const DEFAULT_PUBLIC_OLYMPIAD: PublicOlympiadState = {
+  isOpen: false,
+  title: 'Respublika PM Olimpiadasi',
+  nextScheduleLabel: 'Yakshanba 20:00–21:00',
+  lastPublishedAt: null,
+  topParticipants: [],
+};
+
+function parseOlympiadSchedule(label: string): {
+  targetDay: number;
+  startHour: number;
+  startMinute: number;
+  endHour: number;
+  endMinute: number;
+} {
+  const lower = (label || '').toLowerCase();
+  let targetDay = 0; // Sunday default
+  if (lower.includes('dushanba')) targetDay = 1;
+  else if (lower.includes('seshanba')) targetDay = 2;
+  else if (lower.includes('chorshanba')) targetDay = 3;
+  else if (lower.includes('payshanba')) targetDay = 4;
+  else if (lower.includes('juma')) targetDay = 5;
+  else if (lower.includes('shanba')) targetDay = 6;
+  else if (lower.includes('yakshanba')) targetDay = 0;
+
+  const times = Array.from(lower.matchAll(/(\d{1,2}):(\d{2})/g)).map((m) => ({
+    h: Math.max(0, Math.min(23, Number(m[1]))),
+    m: Math.max(0, Math.min(59, Number(m[2]))),
+  }));
+  const startHour = times[0]?.h ?? 20;
+  const startMinute = times[0]?.m ?? 0;
+  const endHour = times[1]?.h ?? (startHour + 1) % 24;
+  const endMinute = times[1]?.m ?? startMinute;
+  return { targetDay, startHour, startMinute, endHour, endMinute };
+}
+
+function getNextOlympiadTashkentCountdown(nowMs: number, scheduleLabel: string) {
   // Asia/Tashkent is UTC+5 year-round (no DST)
+  const { targetDay, startHour, startMinute, endHour, endMinute } =
+    parseOlympiadSchedule(scheduleLabel);
   const offsetMs = 5 * 60 * 60 * 1000;
   const localNow = new Date(nowMs + offsetMs);
-  const day = localNow.getUTCDay(); // 0 = Sunday
-  const hour = localNow.getUTCHours();
+  const day = localNow.getUTCDay();
+  const nowMinutes = localNow.getUTCHours() * 60 + localNow.getUTCMinutes();
+  const startMinutes = startHour * 60 + startMinute;
+  const endMinutes = endHour * 60 + endMinute;
 
-  let daysToAdd = (7 - day) % 7;
-  if (day === 0 && hour >= 10) {
+  let daysToAdd = (targetDay - day + 7) % 7;
+  if (daysToAdd === 0 && nowMinutes >= startMinutes) {
     daysToAdd = 7;
   }
   const targetLocal = new Date(
@@ -127,8 +176,8 @@ function getNextSundayTashkentCountdown(nowMs: number) {
       localNow.getUTCFullYear(),
       localNow.getUTCMonth(),
       localNow.getUTCDate() + daysToAdd,
-      10,
-      0,
+      startHour,
+      startMinute,
       0,
     ),
   );
@@ -139,7 +188,11 @@ function getNextSundayTashkentCountdown(nowMs: number) {
   const hours = Math.floor((diffSec % 86400) / 3600);
   const minutes = Math.floor((diffSec % 3600) / 60);
   const seconds = diffSec % 60;
-  return { days, hours, minutes, seconds, isLiveNow: day === 0 && hour >= 10 && hour < 12 };
+  const inWindow =
+    day === targetDay &&
+    nowMinutes >= startMinutes &&
+    (endMinutes > startMinutes ? nowMinutes < endMinutes : nowMinutes < startMinutes + 60);
+  return { days, hours, minutes, seconds, inWindow };
 }
 
 const DUEL_TOTAL_QUESTIONS = DUEL_TRIAL_LIMIT;
@@ -171,13 +224,58 @@ export function ArenaView({
     onTabChange?.(tab);
   };
 
-  // --- Sunday Countdown ---
+  // --- Live Olympiad state from Admin Panel ---
+  const [olympiad, setOlympiad] = useState<PublicOlympiadState>(DEFAULT_PUBLIC_OLYMPIAD);
+
+  const loadOlympiadState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/olympiad');
+      if (!res.ok) return;
+      const data = await readJsonSafe<{ ok?: boolean; olympiad?: Partial<PublicOlympiadState> }>(res);
+      if (!data?.olympiad) return;
+      setOlympiad({
+        isOpen: Boolean(data.olympiad.isOpen),
+        title: data.olympiad.title || DEFAULT_PUBLIC_OLYMPIAD.title,
+        nextScheduleLabel:
+          data.olympiad.nextScheduleLabel || DEFAULT_PUBLIC_OLYMPIAD.nextScheduleLabel,
+        lastPublishedAt: data.olympiad.lastPublishedAt || null,
+        topParticipants: Array.isArray(data.olympiad.topParticipants)
+          ? data.olympiad.topParticipants
+          : [],
+      });
+    } catch {
+      // Keep default/last known olympiad state silently
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOlympiadState();
+    const onRefresh = () => void loadOlympiadState();
+    window.addEventListener('focus', onRefresh);
+    window.addEventListener('pm-olympiad-updated', onRefresh);
+    return () => {
+      window.removeEventListener('focus', onRefresh);
+      window.removeEventListener('pm-olympiad-updated', onRefresh);
+    };
+  }, [loadOlympiadState]);
+
+  useEffect(() => {
+    if (activeTab === 'olympiad') {
+      void loadOlympiadState();
+    }
+  }, [activeTab, loadOlympiadState]);
+
+  // --- Olympiad Countdown ---
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
-  const countdown = useMemo(() => getNextSundayTashkentCountdown(nowMs), [nowMs]);
+  const countdown = useMemo(
+    () => getNextOlympiadTashkentCountdown(nowMs, olympiad.nextScheduleLabel),
+    [nowMs, olympiad.nextScheduleLabel],
+  );
+  const isOlympiadLive = olympiad.isOpen;
 
   // --- Regional filter for Olympiad ---
   const [regionFilter, setRegionFilter] = useState<string>('Barchasi');
@@ -724,11 +822,22 @@ export function ArenaView({
         <section className="space-y-6">
           <div className="surface-championship rounded-3xl p-7 sm:p-9 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-8 shadow-[0_24px_48px_-20px_rgba(15,33,64,0.45)]">
             <div className="space-y-3 max-w-2xl">
-              <div className="text-xs font-bold text-[#FDE047]">
-                Haftalik Respublika sinov olimpiadasi · Har yakshanba 10:00 (Toshkent)
+              <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold">
+                <span className="text-[#FDE047]">
+                  {olympiad.title} · {olympiad.nextScheduleLabel} (Toshkent)
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                    isOlympiadLive
+                      ? 'bg-emerald-400/20 text-emerald-200 border border-emerald-300/40'
+                      : 'bg-white/10 text-sky-100 border border-white/20'
+                  }`}
+                >
+                  {isOlympiadLive ? 'Ochiq (Live)' : 'Yopiq · jadval bo‘yicha'}
+                </span>
               </div>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold leading-tight">
-                {countdown.isLiveNow
+                {isOlympiadLive
                   ? 'Olimpiada hozir jonli davom etmoqda!'
                   : 'Keyingi Respublika sinov imtihonigacha qolgan vaqt:'}
               </h2>
@@ -763,10 +872,60 @@ export function ArenaView({
                 className="btn-gold-soft w-full h-11 px-5 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Trophy className="w-4 h-4" />
-                <span>Sinov olimpiadasini boshlash</span>
+                <span>
+                  {isOlympiadLive
+                    ? 'Olimpiadaga hozir kirish'
+                    : 'Mashq uchun sinov varag‘ini ochish'}
+                </span>
               </button>
             </div>
           </div>
+
+          {olympiad.topParticipants.length > 0 && (
+            <div className="card-soft rounded-3xl overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#DDE6F2] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-lg font-bold text-[#10203A] flex items-center gap-2">
+                    <Trophy className="w-5 h-5 text-[#D97706]" />
+                    <span>{olympiad.title} — Rasmiy Top-10</span>
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {olympiad.lastPublishedAt
+                      ? `Yangilangan: ${new Date(olympiad.lastPublishedAt).toLocaleString('uz-UZ')}`
+                      : 'Oxirgi e’lon qilingan olimpiada natijalari'}
+                  </p>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-amber-50/60 text-xs text-amber-900 border-b border-[#DDE6F2]">
+                    <tr>
+                      <th className="text-left font-medium px-6 py-3 w-14">#</th>
+                      <th className="text-left font-medium px-4 py-3">O‘quvchi</th>
+                      <th className="text-right font-medium px-4 py-3">To‘g‘ri</th>
+                      <th className="text-right font-medium px-6 py-3">Natija</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {olympiad.topParticipants.map((item, idx) => (
+                      <tr key={`${item.name}_${idx}`} className="hover:bg-amber-50/30">
+                        <td className="px-6 py-3 font-mono font-bold text-slate-500 tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-[#10203A]">{item.name}</td>
+                        <td className="px-4 py-3 text-right font-mono text-slate-600 tabular-nums">
+                          {item.correct}/{item.total}
+                        </td>
+                        <td className="px-6 py-3 text-right font-mono font-bold text-[#D97706] tabular-nums">
+                          {item.scorePercent}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           <div className="card-soft rounded-3xl overflow-hidden">
             <div className="px-6 py-4 border-b border-[#DDE6F2] flex flex-col sm:flex-row sm:items-center justify-between gap-3">

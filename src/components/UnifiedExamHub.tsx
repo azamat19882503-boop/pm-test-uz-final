@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo } from 'react';
 import { CalendarDays, ClipboardCheck, Crown, FileCheck2, Lock, Send } from 'lucide-react';
 import type { Question, QuestionAttempt, ReportReason, Subject, UserGrade } from '../types.ts';
 import { PREMIUM_FEATURES, type PremiumFeatureInfo } from '../lib/accessControl.ts';
+import { logExamAttemptToServer } from '../lib/adminTracker.ts';
 import { PremiumBadge } from './PremiumBadge.tsx';
 
 export type UnifiedExamMode = 'omr' | 'weekly' | 'full_exam';
@@ -40,6 +41,7 @@ interface UnifiedExamHubProps {
   onModeChange: (mode: UnifiedExamMode) => void;
   userGrade?: UserGrade;
   studentName?: string;
+  isGuest?: boolean;
   isAdmin?: boolean;
   isUnlocked?: boolean;
   isPremium?: boolean;
@@ -124,6 +126,7 @@ export function UnifiedExamHub({
   onModeChange,
   userGrade = '4-sinf',
   studentName = '',
+  isGuest = false,
   isAdmin = false,
   isUnlocked = false,
   isPremium = true,
@@ -284,6 +287,14 @@ export function UnifiedExamHub({
               isAdmin={isAdmin}
               isUnlocked={isUnlocked}
               onAddXp={onAddXp}
+              onDayCompleted={(result) =>
+                logExamAttemptToServer({
+                  studentName: studentName || 'Mehmon',
+                  isGuest,
+                  grade: userGrade,
+                  ...result,
+                })
+              }
             />
           )}
 
@@ -291,6 +302,14 @@ export function UnifiedExamHub({
             <FullExamSheetView
               questions={questions}
               onAddXp={onAddXp}
+              onExamCompleted={(result) =>
+                logExamAttemptToServer({
+                  studentName: studentName || 'Mehmon',
+                  isGuest,
+                  grade: userGrade,
+                  ...result,
+                })
+              }
             />
           )}
         </Suspense>

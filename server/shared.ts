@@ -7,7 +7,23 @@ import {
   getDefaultSubBotUsername,
 } from './platformConfig.js';
 
-export const ADMIN_STATE_FILE = '/tmp/pm_mentis_admin_state.json';
+import {
+  ADMIN_STATE_FILE,
+  awaitPendingStateWrites,
+  createStateMiddleware,
+  fetchRemoteStateRaw,
+  getAdminStateStorageMode,
+  hasRemoteStateBackend,
+  migrateLegacyTmpStateIfNeeded,
+  queueRemoteStatePersist,
+  writeStateFileAtomically,
+} from './stateStore.js';
+
+export {
+  ADMIN_STATE_FILE,
+  awaitPendingStateWrites,
+  getAdminStateStorageMode,
+};
 
 export type SubPlan = '1d' | '30d' | '90d' | '180d' | '365d' | 'unlimited';
 export type SubStatus = 'active' | 'pending' | 'expired' | 'blocked';
@@ -149,6 +165,38 @@ export interface PendingTelegramLoginRecord {
   };
 }
 
+export interface HomeworkAssignmentRecord {
+  id: string;
+  title: string;
+  groupName: string;
+  subject: 'matematika' | 'mantiq' | 'ingliz_tili' | 'aralash';
+  questionCount: number;
+  dueDate: string;
+  note: string;
+  completedCount: number;
+  totalStudents: number;
+  completedBy?: string[];
+  createdAt: number;
+}
+
+export interface QuestionReportRecord {
+  id: string;
+  questionId: string;
+  questionPrompt: string;
+  subject: 'matematika' | 'mantiq' | 'ingliz_tili';
+  reason: 'wrong_answer' | 'typo' | 'unclear' | 'duplicate' | 'other';
+  note: string;
+  reporterUid: string;
+  reporterName: string;
+  reporterTelegramId?: string;
+  visitorId?: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  adminNote?: string;
+  resolvedAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AdminOperationalState {
   trafficEvents: TrafficEvent[];
   visitors: Record<string, VisitorRecord>;
@@ -158,6 +206,8 @@ export interface AdminOperationalState {
   pendingApprovals: Record<string, PendingApprovalRecord>;
   telegramLinks: Record<string, TelegramLinkRecord>;
   pendingTelegramLogins: Record<string, PendingTelegramLoginRecord>;
+  assignments: HomeworkAssignmentRecord[];
+  questionReports: QuestionReportRecord[];
   olympiad: OlympiadState;
   marketingStats: {
     dailyQuizzesSent: number;
@@ -187,6 +237,61 @@ export const PLAN_DAYS: Record<SubPlan, number | null> = {
   '365d': 365,
   unlimited: null,
 };
+
+export function isSystemCurrentlyClosed(
+  botConfig: Pick<BotDisplayConfig, 'systemClosed' | 'autoCloseDate'>,
+  nowMs = Date.now(),
+): boolean {
+  if (botConfig.systemClosed) return true;
+  const rawDate = (botConfig.autoCloseDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return false;
+  const closeAtMs = Date.parse(`${rawDate}T00:00:00+05:00`);
+  return Number.isFinite(closeAtMs) && nowMs >= closeAtMs;
+}
+
+export function computePromoDiscount(
+  basePriceUzs: number,
+  rawCode: unknown,
+  botConfig: Pick<BotDisplayConfig, 'discountCode' | 'discountPercent'>,
+): {
+  valid: boolean;
+  code: string;
+  percent: number;
+  originalAmountUzs: number;
+  discountUzs: number;
+  finalAmountUzs: number;
+} {
+  const originalAmountUzs = Math.max(0, Math.round(basePriceUzs));
+  const configuredCode = (botConfig.discountCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '');
+  const configuredPercent = Math.max(0, Math.min(70, Math.floor(Number(botConfig.discountPercent) || 0)));
+  const candidate =
+    typeof rawCode === 'string' ? rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') : '';
+
+  if (!configuredCode || configuredPercent <= 0 || !candidate || candidate !== configuredCode) {
+    return {
+      valid: false,
+      code: '',
+      percent: 0,
+      originalAmountUzs,
+      discountUzs: 0,
+      finalAmountUzs: originalAmountUzs,
+    };
+  }
+
+  const discountUzs = Math.round((originalAmountUzs * configuredPercent) / 100);
+  const finalAmountUzs = Math.max(0, originalAmountUzs - discountUzs);
+  return {
+    valid: true,
+    code: configuredCode,
+    percent: configuredPercent,
+    originalAmountUzs,
+    discountUzs,
+    finalAmountUzs,
+  };
+}
 
 const SAFE_RECEIPT_IMAGE_RE = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/;
 const MAX_RECEIPT_DATA_URL_LEN = 210_000;
@@ -245,6 +350,8 @@ function createDefaultAdminState(): AdminOperationalState {
     pendingApprovals: {},
     telegramLinks: {},
     pendingTelegramLogins: {},
+    assignments: [],
+    questionReports: [],
     olympiad: {
       isOpen: false,
       title: 'Respublika PM Olimpiadasi',
@@ -275,11 +382,82 @@ function createDefaultAdminState(): AdminOperationalState {
   };
 }
 
+function normalizeParsedAdminState(parsed: Partial<AdminOperationalState>): AdminOperationalState {
+  const def = createDefaultAdminState();
+  return {
+    trafficEvents: Array.isArray(parsed.trafficEvents) ? parsed.trafficEvents.slice(-5000) : [],
+    visitors: parsed.visitors && typeof parsed.visitors === 'object' ? parsed.visitors : {},
+    examAttempts: Array.isArray(parsed.examAttempts) ? parsed.examAttempts.slice(-1000) : [],
+    drafts: Array.isArray(parsed.drafts) ? parsed.drafts.slice(-200) : [],
+    subscribers: parsed.subscribers && typeof parsed.subscribers === 'object' ? parsed.subscribers : {},
+    pendingApprovals:
+      parsed.pendingApprovals && typeof parsed.pendingApprovals === 'object'
+        ? parsed.pendingApprovals
+        : {},
+    telegramLinks:
+      parsed.telegramLinks && typeof parsed.telegramLinks === 'object'
+        ? parsed.telegramLinks
+        : {},
+    pendingTelegramLogins:
+      parsed.pendingTelegramLogins && typeof parsed.pendingTelegramLogins === 'object'
+        ? parsed.pendingTelegramLogins
+        : {},
+    assignments: Array.isArray(parsed.assignments) ? parsed.assignments.slice(0, 100) : [],
+    questionReports: Array.isArray(parsed.questionReports)
+      ? parsed.questionReports.slice(0, 300)
+      : [],
+    olympiad: { ...def.olympiad, ...(parsed.olympiad || {}) },
+    marketingStats: { ...def.marketingStats, ...(parsed.marketingStats || {}) },
+    botConfig: { ...def.botConfig, ...(parsed.botConfig || {}) },
+  };
+}
+
 let cachedAdminState: AdminOperationalState | null = null;
 let cachedStateMtimeMs = 0;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let shutdownHooksRegistered = false;
+
+function ensureShutdownHooks(): void {
+  if (shutdownHooksRegistered) return;
+  shutdownHooksRegistered = true;
+  const flushOnExit = () => {
+    flushPersistAdminState();
+  };
+  process.once('beforeExit', flushOnExit);
+  process.once('SIGINT', () => {
+    flushOnExit();
+    process.exit(0);
+  });
+  process.once('SIGTERM', () => {
+    flushOnExit();
+    process.exit(0);
+  });
+}
+
+export async function hydrateAdminStateFromRemote(force = false): Promise<void> {
+  const { fetched, raw } = await fetchRemoteStateRaw(force);
+  if (!fetched || !raw) return;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AdminOperationalState>;
+    if (!parsed || typeof parsed !== 'object') return;
+    cachedAdminState = normalizeParsedAdminState(parsed);
+    try {
+      cachedStateMtimeMs = writeStateFileAtomically(JSON.stringify(cachedAdminState));
+    } catch {
+      cachedStateMtimeMs = Date.now();
+    }
+  } catch (err) {
+    console.warn('Could not parse remote admin operational state:', err);
+  }
+}
+
+export function createAdminStateMiddleware() {
+  return createStateMiddleware(() => hydrateAdminStateFromRemote(false));
+}
 
 export function loadAdminState(): AdminOperationalState {
+  ensureShutdownHooks();
+  migrateLegacyTmpStateIfNeeded();
   try {
     if (fs.existsSync(ADMIN_STATE_FILE)) {
       const stat = fs.statSync(ADMIN_STATE_FILE);
@@ -288,29 +466,7 @@ export function loadAdminState(): AdminOperationalState {
       }
       const raw = fs.readFileSync(ADMIN_STATE_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<AdminOperationalState>;
-      const def = createDefaultAdminState();
-      cachedAdminState = {
-        trafficEvents: Array.isArray(parsed.trafficEvents) ? parsed.trafficEvents.slice(-5000) : [],
-        visitors: parsed.visitors && typeof parsed.visitors === 'object' ? parsed.visitors : {},
-        examAttempts: Array.isArray(parsed.examAttempts) ? parsed.examAttempts.slice(-1000) : [],
-        drafts: Array.isArray(parsed.drafts) ? parsed.drafts.slice(-200) : [],
-        subscribers: parsed.subscribers && typeof parsed.subscribers === 'object' ? parsed.subscribers : {},
-        pendingApprovals:
-          parsed.pendingApprovals && typeof parsed.pendingApprovals === 'object'
-            ? parsed.pendingApprovals
-            : {},
-        telegramLinks:
-          parsed.telegramLinks && typeof parsed.telegramLinks === 'object'
-            ? parsed.telegramLinks
-            : {},
-        pendingTelegramLogins:
-          parsed.pendingTelegramLogins && typeof parsed.pendingTelegramLogins === 'object'
-            ? parsed.pendingTelegramLogins
-            : {},
-        olympiad: { ...def.olympiad, ...(parsed.olympiad || {}) },
-        marketingStats: { ...def.marketingStats, ...(parsed.marketingStats || {}) },
-        botConfig: { ...def.botConfig, ...(parsed.botConfig || {}) },
-      };
+      cachedAdminState = normalizeParsedAdminState(parsed);
       cachedStateMtimeMs = stat.mtimeMs;
       return cachedAdminState;
     }
@@ -328,22 +484,17 @@ export function flushPersistAdminState(): void {
     persistTimer = null;
   }
   if (!cachedAdminState) return;
+  const serialized = JSON.stringify(cachedAdminState);
   try {
-    const tmpPath = `${ADMIN_STATE_FILE}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(cachedAdminState), 'utf8');
-    fs.renameSync(tmpPath, ADMIN_STATE_FILE);
-    try {
-      cachedStateMtimeMs = fs.statSync(ADMIN_STATE_FILE).mtimeMs;
-    } catch {
-      cachedStateMtimeMs = Date.now();
-    }
+    cachedStateMtimeMs = writeStateFileAtomically(serialized);
   } catch (err) {
     console.warn('Could not persist admin operational state:', err);
   }
+  queueRemoteStatePersist(serialized);
 }
 
 export function schedulePersistAdminState(): void {
-  if (process.env.VERCEL) {
+  if (process.env.VERCEL || hasRemoteStateBackend()) {
     flushPersistAdminState();
     return;
   }
@@ -376,6 +527,10 @@ export function generateWebReferenceId(): string {
   const tail = String(Date.now()).slice(-9);
   const rand = String(crypto.randomInt(1000, 9999));
   return `9${tail}${rand}`;
+}
+
+export function isGeneratedWebReferenceId(id: string): boolean {
+  return /^9\d{13}$/.test(id.trim());
 }
 
 export function generateAccessCode(): string {

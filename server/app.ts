@@ -4,6 +4,7 @@ import { registerAdminRoutes } from './adminRoutes.js';
 import { registerTelegramBotRoutes } from './telegramBot.js';
 import { createBaseServerlessApp } from './serverlessHelper.js';
 import { getFirebaseProjectId } from './firebaseToken.js';
+import { createAdminStateMiddleware, getAdminStateStorageMode } from './shared.js';
 
 /**
  * Shared Express application mounting all `/api/*` routes for local/preview server (`server.ts`).
@@ -16,12 +17,28 @@ export function createApiApp(): Express {
       status: 'ok',
       uptimeSeconds: Math.round(process.uptime()),
       runtime: process.env.VERCEL ? 'vercel-serverless' : 'node-server',
+      stateStorage: getAdminStateStorageMode(),
       aiConfigured: hasConfiguredGeminiKey(),
       firebaseConfigured: Boolean(getFirebaseProjectId()),
       telegramConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
       subBotConfigured: Boolean((process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim()),
     });
   });
+
+  app.use(
+    [
+      '/api/admin',
+      '/api/subscriptions',
+      '/api/analytics',
+      '/api/lms',
+      '/api/olympiad',
+      '/api/reports',
+      '/api/telegram',
+      '/api/telegram-webhook',
+      '/api/auth',
+    ],
+    createAdminStateMiddleware(),
+  );
 
   registerAiRoutes(app);
   registerAdminRoutes(app);

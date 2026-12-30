@@ -83,6 +83,12 @@ export function SubscriptionReceiptModal({
         <div className="rounded-xl bg-[#F6F9FD] border border-[#E2EAF5] p-3.5 space-y-1.5 text-[13px] text-[#334155]">
           <div><strong>Foydalanuvchi:</strong> {subscriber.fullName}</div>
           <div><strong>ID:</strong> {subscriber.telegramId} {subscriber.username ? `· @${subscriber.username}` : ''}</div>
+          {subscriber.siteUserId && (
+            <div className="break-all">
+              <strong>Sayt akkaunti (UID):</strong>{' '}
+              <span className="font-mono text-[12px] text-[#1D4ED8]">{subscriber.siteUserId}</span>
+            </div>
+          )}
           {subscriber.contact && <div><strong>Aloqa:</strong> {subscriber.contact}</div>}
           <div><strong>So‘ralgan tarif:</strong> {PLAN_LABELS[subscriber.plan]}</div>
           {subscriber.receiptNote && <div><strong>Izoh:</strong> {subscriber.receiptNote}</div>}

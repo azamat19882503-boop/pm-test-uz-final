@@ -14,6 +14,7 @@ interface AdminUsersTabProps {
   students: UserProfile[];
   adminUids: string[];
   primaryAdminEmails: string[];
+  envAdminEmails?: string[];
   currentAdminEmail: string;
   onGrantAdmin: (uid: string, email: string) => Promise<void>;
   onRevokeAdmin: (uid: string) => Promise<void>;
@@ -25,6 +26,7 @@ export function AdminUsersTab({
   students,
   adminUids,
   primaryAdminEmails,
+  envAdminEmails = [],
   currentAdminEmail,
   onGrantAdmin,
   onRevokeAdmin,
@@ -36,8 +38,11 @@ export function AdminUsersTab({
   const isPrimaryOwner = (u: UserProfile) =>
     primaryAdminEmails.includes((u.email || '').toLowerCase());
 
+  const isEnvAdmin = (u: UserProfile) =>
+    envAdminEmails.includes((u.email || '').toLowerCase());
+
   const isUserAdmin = (u: UserProfile) =>
-    isPrimaryOwner(u) || adminUids.includes(u.uid);
+    isPrimaryOwner(u) || isEnvAdmin(u) || adminUids.includes(u.uid);
 
   const stats = useMemo(() => {
     const total = students.length;
@@ -188,6 +193,7 @@ export function AdminUsersTab({
               <tbody className="divide-y divide-[#EEF3FA] text-[13px]">
                 {filtered.map((u) => {
                   const primary = isPrimaryOwner(u);
+                  const envOnly = isEnvAdmin(u) && !primary && !adminUids.includes(u.uid);
                   const admin = isUserAdmin(u);
                   const isSelf = (u.email || '').toLowerCase() === currentAdminEmail.toLowerCase();
                   return (
@@ -212,12 +218,20 @@ export function AdminUsersTab({
                           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
                             primary
                               ? 'bg-[#EEF2FF] text-[#4338CA] border-[#C7D2FE]'
-                              : admin
-                                ? 'bg-[#E6F0FF] text-[#0F62FE] border-[#BFDBFE]'
-                                : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0]'
+                              : envOnly
+                                ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                                : admin
+                                  ? 'bg-[#E6F0FF] text-[#0F62FE] border-[#BFDBFE]'
+                                  : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0]'
                           }`}
                         >
-                          {primary ? 'Asosiy ega' : admin ? 'Admin' : 'O‘quvchi'}
+                          {primary
+                            ? 'Asosiy ega'
+                            : envOnly
+                              ? 'ADMIN_EMAILS (Firestore kerak)'
+                              : admin
+                                ? 'Admin'
+                                : 'O‘quvchi'}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right">

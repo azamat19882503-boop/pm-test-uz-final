@@ -149,7 +149,11 @@ export interface QuestionReport {
   note: string;
   reporterUid: string;
   reporterName: string;
+  reporterTelegramId?: string;
   status: ReportStatus;
+  adminNote?: string;
+  resolvedAt?: number | null;
+  source?: 'firestore' | 'server';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -207,6 +211,10 @@ export interface OfflineReportPayload {
   subject: Subject;
   reason: ReportReason;
   note: string;
+  reporterUid?: string;
+  reporterName?: string;
+  reporterTelegramId?: string;
+  visitorId?: string;
   createdAtMs: number;
 }
 

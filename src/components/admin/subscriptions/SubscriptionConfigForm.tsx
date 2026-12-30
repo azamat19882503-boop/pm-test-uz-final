@@ -94,7 +94,22 @@ export function SubscriptionConfigForm({
             type="text"
             value={cfg.discountCode}
             onChange={(e) => onUpdate({ discountCode: e.target.value.toUpperCase() })}
+            placeholder="Masalan: PMUSTOZ20"
             className="mt-1 w-full px-3 py-2 rounded-xl border border-[#D4E0F0] text-[13px] text-[#0F1E3A]"
+          />
+        </label>
+        <label className="text-[11.5px] font-semibold text-[#5B6B82]">
+          Chegirma foizi (%, 0 = o‘chirilgan)
+          <input
+            type="number"
+            min={0}
+            max={70}
+            value={cfg.discountPercent}
+            onChange={(e) => {
+              const val = Math.floor(Number(e.target.value) || 0);
+              onUpdate({ discountPercent: Math.max(0, Math.min(70, val)) });
+            }}
+            className="mt-1 w-full px-3 py-2 rounded-xl border border-[#D4E0F0] text-[13px] text-[#0F1E3A] tabular-nums"
           />
         </label>
         <label className="text-[11.5px] font-semibold text-[#5B6B82]">
@@ -106,7 +121,7 @@ export function SubscriptionConfigForm({
             className="mt-1 w-full px-3 py-2 rounded-xl border border-[#D4E0F0] text-[13px] text-[#0F1E3A]"
           />
         </label>
-        <label className="flex items-center gap-2.5 text-[13px] font-semibold text-[#0F1E3A] mt-5 cursor-pointer">
+        <label className="flex items-center gap-2.5 text-[13px] font-semibold text-[#0F1E3A] md:col-span-3 pt-1 cursor-pointer">
           <input
             type="checkbox"
             checked={cfg.systemClosed}

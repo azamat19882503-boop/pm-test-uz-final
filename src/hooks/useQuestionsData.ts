@@ -34,6 +34,7 @@ import {
   updateUserSubscriptionInDb,
   writeCachedQuestions,
 } from '../lib/firebase.ts';
+import { adminFetch } from '../lib/adminApi.ts';
 import { SAMPLE_LEADERBOARD } from '../lib/seedData.ts';
 import {
   hasLoadedAllStarterQuestions,
@@ -62,6 +63,8 @@ export function useQuestionsData() {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(SAMPLE_LEADERBOARD);
   const [students, setStudents] = useState<UserProfile[]>([]);
   const [reports, setReports] = useState<QuestionReport[]>([]);
+  const reportsRef = useRef<QuestionReport[]>(reports);
+  reportsRef.current = reports;
   const [liveActivityEnabled, setLiveActivityEnabledState] = useState(true);
 
   useEffect(() => {
@@ -231,11 +234,61 @@ export function useQuestionsData() {
       }
 
       if (adminFlag) {
+        const mergedMap = new Map<string, QuestionReport>();
         try {
           const dbReports = await fetchQuestionReportsForAdmin({ forceRefresh });
-          setReports(dbReports);
+          for (const r of dbReports) {
+            mergedMap.set(r.id, { ...r, source: 'firestore' });
+          }
         } catch {
-          // Keep local QA list if unavailable
+          // Keep server reports if Firestore read fails
+        }
+        try {
+          const res = await adminFetch('/api/admin/reports');
+          if (res.ok) {
+            const payload = (await res.json().catch(() => null)) as {
+              reports?: QuestionReport[];
+            } | null;
+            if (Array.isArray(payload?.reports)) {
+              for (const sr of payload.reports) {
+                const existing = mergedMap.get(sr.id);
+                if (existing) {
+                  mergedMap.set(sr.id, {
+                    ...existing,
+                    status: sr.status,
+                    adminNote: sr.adminNote ?? existing.adminNote,
+                    resolvedAt: sr.resolvedAt ?? existing.resolvedAt,
+                    reporterTelegramId: sr.reporterTelegramId || existing.reporterTelegramId,
+                  });
+                } else {
+                  mergedMap.set(sr.id, { ...sr, source: 'server' });
+                }
+              }
+            }
+          }
+        } catch {
+          // Keep Firestore reports if server API unavailable
+        }
+        if (mergedMap.size > 0) {
+          const toMs = (raw: unknown): number => {
+            if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+            if (raw && typeof raw === 'object') {
+              const o = raw as { toDate?: () => Date; seconds?: number };
+              if (typeof o.toDate === 'function') {
+                try {
+                  return o.toDate().getTime();
+                } catch {
+                  return 0;
+                }
+              }
+              if (typeof o.seconds === 'number') return o.seconds * 1000;
+            }
+            return 0;
+          };
+          const combined = Array.from(mergedMap.values()).sort(
+            (a, b) => toMs(b.createdAt) - toMs(a.createdAt),
+          );
+          setReports(combined);
         }
       }
     },
@@ -253,6 +306,7 @@ export function useQuestionsData() {
 
   const clearStudents = useCallback(() => {
     setStudents([]);
+    setReports([]);
   }, []);
 
   const setActiveSubjectOnly = useCallback((subject: Subject) => {
@@ -279,18 +333,78 @@ export function useQuestionsData() {
     }) => {
       const { authUser, isAdmin, userProfile, setUserProfile } = deps;
 
-      const handleUpdateReportStatus = async (reportId: string, status: ReportStatus) => {
-        setReports((prev) => prev.map((r) => (r.id === reportId ? { ...r, status } : r)));
+      const handleUpdateReportStatus = async (
+        reportId: string,
+        status: ReportStatus,
+        adminNote?: string,
+      ) => {
+        const existing = reportsRef.current.find((r) => r.id === reportId);
+        setReports((prev) =>
+          prev.map((r) =>
+            r.id === reportId
+              ? {
+                  ...r,
+                  status,
+                  ...(adminNote !== undefined ? { adminNote } : {}),
+                  resolvedAt: status === 'open' ? null : Date.now(),
+                }
+              : r,
+          ),
+        );
         if (authUser && isAdmin) {
-          await updateQuestionReportStatusInDb(reportId, status);
-          await refreshPublicData(true);
+          try {
+            await adminFetch(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                status,
+                ...(adminNote !== undefined ? { adminNote } : {}),
+                ...(existing
+                  ? {
+                      questionId: existing.questionId,
+                      questionPrompt: existing.questionPrompt,
+                      subject: existing.subject,
+                      reason: existing.reason,
+                      note: existing.note,
+                      reporterUid: existing.reporterUid,
+                      reporterName: existing.reporterName,
+                      reporterTelegramId: existing.reporterTelegramId || '',
+                    }
+                  : {}),
+              }),
+            });
+          } catch {
+            // Best-effort server status & Telegram notification sync
+          }
+          if (existing?.source !== 'server') {
+            try {
+              await updateQuestionReportStatusInDb(reportId, status);
+            } catch {
+              // Report may only exist on server
+            }
+          }
+          await refreshPublicData(true, true);
         }
       };
 
       const handleDeleteReport = async (reportId: string) => {
+        const existing = reportsRef.current.find((r) => r.id === reportId);
         setReports((prev) => prev.filter((r) => r.id !== reportId));
         if (authUser && isAdmin) {
-          await deleteQuestionReportInDb(reportId);
+          try {
+            await adminFetch(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+              method: 'DELETE',
+            });
+          } catch {
+            // Best-effort server delete
+          }
+          if (existing?.source !== 'server') {
+            try {
+              await deleteQuestionReportInDb(reportId);
+            } catch {
+              // Report may only exist on server
+            }
+          }
         }
       };
 

@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
   BookOpen,
   Calculator,
+  CheckCircle2,
+  ClipboardList,
   FileCheck2,
   Flame,
   Map as MapIcon,
@@ -12,7 +14,7 @@ import {
   Send,
   Swords,
 } from 'lucide-react';
-import { getRankInfo } from '../lib/gamification.ts';
+import { getRankInfo, SUBJECT_LABELS } from '../lib/gamification.ts';
 import {
   DAILY_FREE_LIMIT,
   getDailyFreeUsage,
@@ -21,10 +23,43 @@ import {
   type PremiumFeatureInfo,
 } from '../lib/accessControl.ts';
 import { isTelegramWebApp } from '../lib/telegramWebApp.ts';
-import type { Subject } from '../types.ts';
+import { getOrCreateVisitorId } from '../lib/adminTracker.ts';
+import { auth } from '../lib/firebase/core.ts';
+import { readJsonSafe } from '../lib/http.ts';
+import type { HomeworkAssignment, QuestionReport, Subject } from '../types.ts';
 import { SubscriptionModal } from './SubscriptionModal.tsx';
 import { PremiumBadge } from './PremiumBadge.tsx';
 import { progressWidthClass, type HomeViewProps } from './homeData.ts';
+
+const COMPLETED_HW_KEY = 'pm_completed_hw_v1';
+const SEEN_REPORT_UPDATES_KEY = 'pm_seen_report_updates_v1';
+
+function readSeenReportKeys(): string[] {
+  try {
+    const raw = window.localStorage.getItem(SEEN_REPORT_UPDATES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function reportUpdateKey(rep: QuestionReport): string {
+  const stamp = typeof rep.updatedAt === 'number' ? rep.updatedAt : rep.resolvedAt || 0;
+  return `${rep.id}:${rep.status}:${stamp}`;
+}
+
+function readCompletedHwIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(COMPLETED_HW_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 function computeMedalsCount(xp: number, streak: number, completedCount: number): number {
   let medals = 0;
@@ -62,6 +97,127 @@ export function StudentDashboardView({
 }: HomeViewProps) {
   const [subModalOpen, setSubModalOpen] = useState(false);
   const [subModalFeature, setSubModalFeature] = useState<PremiumFeatureInfo | null>(null);
+  const [assignments, setAssignments] = useState<HomeworkAssignment[]>([]);
+  const [completedHwIds, setCompletedHwIds] = useState<string[]>(() => readCompletedHwIds());
+  const [completingHwId, setCompletingHwId] = useState<string | null>(null);
+  const [myReports, setMyReports] = useState<QuestionReport[]>([]);
+  const [seenReportKeys, setSeenReportKeys] = useState<string[]>(() => readSeenReportKeys());
+
+  const loadAssignments = useCallback(() => {
+    fetch('/api/lms/assignments')
+      .then((res) => (res.ok ? readJsonSafe<{ assignments?: HomeworkAssignment[] }>(res) : null))
+      .then((data) => {
+        if (Array.isArray(data?.assignments)) {
+          setAssignments(data.assignments);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const loadMyReports = useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      if (auth?.currentUser && userProfile?.uid && !userProfile.uid.startsWith('tg_')) {
+        try {
+          const token = await auth.currentUser.getIdToken();
+          if (token) headers.Authorization = `Bearer ${token}`;
+        } catch {
+          // continue with query params
+        }
+      }
+      const params = new URLSearchParams();
+      const visitorId = getOrCreateVisitorId();
+      if (visitorId) params.set('visitorId', visitorId);
+      const tgId = userProfile?.telegramChatId || (userProfile?.uid?.startsWith('tg_') ? userProfile.uid.slice(3) : '');
+      if (tgId && /^\d{5,20}$/.test(tgId)) params.set('telegramId', tgId);
+
+      const res = await fetch(`/api/reports/mine?${params.toString()}`, { headers });
+      if (!res.ok) return;
+      const data = await readJsonSafe<{ reports?: QuestionReport[] }>(res);
+      if (Array.isArray(data?.reports)) {
+        setMyReports(data.reports);
+      }
+    } catch {
+      // ignore fetch failure silently
+    }
+  }, [userProfile?.uid, userProfile?.telegramChatId]);
+
+  useEffect(() => {
+    loadAssignments();
+    void loadMyReports();
+    const onUpdated = () => loadAssignments();
+    const onReportsUpdated = () => void loadMyReports();
+    const onFocus = () => {
+      loadAssignments();
+      void loadMyReports();
+    };
+    window.addEventListener('pm-lms-updated', onUpdated);
+    window.addEventListener('pm-reports-updated', onReportsUpdated);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('pm-lms-updated', onUpdated);
+      window.removeEventListener('pm-reports-updated', onReportsUpdated);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadAssignments, loadMyReports]);
+
+  const unseenReportUpdates = useMemo(() => {
+    const seen = new Set(seenReportKeys);
+    return myReports.filter(
+      (rep) =>
+        (rep.status === 'resolved' || rep.status === 'dismissed') &&
+        !seen.has(reportUpdateKey(rep)),
+    );
+  }, [myReports, seenReportKeys]);
+
+  const dismissReportUpdates = () => {
+    const next = Array.from(
+      new Set([...seenReportKeys, ...unseenReportUpdates.map(reportUpdateKey)]),
+    ).slice(-100);
+    setSeenReportKeys(next);
+    try {
+      window.localStorage.setItem(SEEN_REPORT_UPDATES_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleMarkHomeworkDone = async (hw: HomeworkAssignment) => {
+    if (completedHwIds.includes(hw.id) || completingHwId) return;
+    setCompletingHwId(hw.id);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (auth?.currentUser && userProfile?.uid && !userProfile.uid.startsWith('tg_')) {
+        try {
+          const token = await auth.currentUser.getIdToken();
+          if (token) headers.Authorization = `Bearer ${token}`;
+        } catch {
+          // fallback to visitorId
+        }
+      }
+      const res = await fetch(`/api/lms/assignments/${encodeURIComponent(hw.id)}/complete`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ visitorId: getOrCreateVisitorId() }),
+      });
+      if (!res.ok) return;
+      const data = await readJsonSafe<{ assignment?: HomeworkAssignment }>(res);
+      if (data?.assignment) {
+        setAssignments((prev) => prev.map((a) => (a.id === hw.id ? data.assignment! : a)));
+      }
+      setCompletedHwIds((prev) => {
+        const next = prev.includes(hw.id) ? prev : [...prev, hw.id];
+        try {
+          window.localStorage.setItem(COMPLETED_HW_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+    } finally {
+      setCompletingHwId(null);
+    }
+  };
 
   const openSubModal = (info?: PremiumFeatureInfo) => {
     if (onOpenSubscription) {
@@ -144,6 +300,44 @@ export function StudentDashboardView({
         </div>
       )}
 
+      {/* Report feedback notifications from teacher */}
+      {unseenReportUpdates.length > 0 && (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#F0FDF4] border border-[#BBF7D0] px-4 sm:px-5 py-3.5 space-y-2"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs sm:text-sm text-[#14532D]">
+              <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold">
+                  {unseenReportUpdates.length === 1
+                    ? 'Ustoz xabaringizni ko‘rib chiqdi'
+                    : `Ustoz ${unseenReportUpdates.length} ta xabaringizni ko‘rib chiqdi`}
+                </div>
+                {unseenReportUpdates.slice(0, 3).map((rep) => (
+                  <p key={rep.id} className="text-xs text-[#166534] leading-snug">
+                    <span className="font-semibold">
+                      {rep.status === 'resolved' ? 'Hal qilindi:' : 'Ko‘rib chiqildi:'}
+                    </span>{' '}
+                    «{rep.questionPrompt.slice(0, 90)}
+                    {rep.questionPrompt.length > 90 ? '...' : ''}»
+                    {rep.adminNote ? ` — ${rep.adminNote}` : ''}
+                  </p>
+                ))}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissReportUpdates}
+              className="text-xs font-bold text-[#15803D] hover:text-[#14532D] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Tushunarli
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1. O‘quvchi holati paneli */}
       <section className="card-soft rounded-3xl overflow-hidden bg-gradient-to-br from-white via-[#F5FAFF] to-[#EFF6FF]">
         <div
@@ -187,6 +381,94 @@ export function StudentDashboardView({
           </div>
         </div>
       </section>
+
+      {assignments.length > 0 && (
+        <section className="card-soft rounded-3xl p-5 sm:p-6 space-y-4 border border-[#BFDBFE] bg-gradient-to-br from-[#F8FBFF] to-white">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold text-[#2563EB] flex items-center gap-1.5">
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Ustoz bergan uyga vazifalar</span>
+              </p>
+              <h2 className="font-display text-lg font-extrabold text-[#0F2140]">
+                Faol topshiriqlar ({assignments.length})
+              </h2>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {assignments.slice(0, 6).map((hw) => {
+              const isDone = completedHwIds.includes(hw.id);
+              const subjLabel = hw.subject === 'aralash' ? 'Aralash' : SUBJECT_LABELS[hw.subject];
+              return (
+                <div
+                  key={hw.id}
+                  className={`rounded-2xl border p-4 space-y-3 bg-white ${
+                    isDone ? 'border-emerald-200 bg-emerald-50/35' : 'border-[#DCE6F5]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-[#2563EB]">
+                        {hw.groupName} · {subjLabel} · {hw.questionCount} ta savol
+                      </div>
+                      <h3 className="font-display text-sm sm:text-base font-bold text-[#0F2140] mt-0.5 leading-snug">
+                        {hw.title}
+                      </h3>
+                      {hw.dueDate && (
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          Muddat: {hw.dueDate}
+                        </div>
+                      )}
+                    </div>
+                    {isDone && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-bold shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Bajarildi</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {hw.note && (
+                    <p className="text-xs text-[#425470] leading-relaxed">{hw.note}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Topshirganlar: <strong className="font-mono text-[#0F2140]">{hw.completedCount}/{hw.totalStudents}</strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onStartSection({
+                            subject: hw.subject,
+                            questionCount: hw.questionCount <= 5 ? 5 : 15,
+                          })
+                        }
+                        className="h-8 px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>Boshlash</span>
+                      </button>
+                      {!isDone && (
+                        <button
+                          type="button"
+                          disabled={completingHwId === hw.id}
+                          onClick={() => void handleMarkHomeworkDone(hw)}
+                          className="h-8 px-3 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {completingHwId === hw.id ? '...' : 'Bajardim'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* 2–8. O‘quvchining 7 ta ishchi vositasi */}
       <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">

@@ -268,7 +268,9 @@ export function useAppAuth({
     setUserProfile(null);
     setTelegramSession(null);
     saveStoredTelegramSession(null);
+    setServerSubStatus(null);
     setIsAdmin(false);
+    onAdminStudentsClearRef.current();
   };
 
   const handleAiUsed = async () => {
@@ -305,36 +307,74 @@ export function useAppAuth({
     await refreshPublicData(isAdmin);
   };
 
+  const activeTelegramId =
+    telegramSession?.telegramId && /^\d{5,20}$/.test(telegramSession.telegramId)
+      ? telegramSession.telegramId
+      : '';
+
   const refreshSubscriptionStatus = useCallback(async () => {
-    if (!authUser) {
+    if (!authUser && !activeTelegramId) {
       setServerSubStatus(null);
       return;
     }
     setRefreshingSubscription(true);
     try {
-      const idToken = await authUser.getIdToken();
-      const res = await fetch(`/api/subscriptions/status/${encodeURIComponent(authUser.uid)}`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
+      let res: Response;
+      if (authUser) {
+        const idToken = await authUser.getIdToken();
+        res = await fetch(`/api/subscriptions/status/${encodeURIComponent(authUser.uid)}`, {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+      } else {
+        res = await fetch(`/api/subscriptions/status/tg_${encodeURIComponent(activeTelegramId)}`);
+      }
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
       if (!data || typeof data !== 'object') return;
+
+      const nextIsPremium = Boolean(data.isPremium);
+      const nextEndDate =
+        typeof data.subscriptionEndDate === 'number' ? data.subscriptionEndDate : null;
+      const nextChatId = typeof data.telegramChatId === 'string' ? data.telegramChatId : '';
+      const nextStatus = typeof data.status === 'string' ? data.status : 'none';
+
       setServerSubStatus({
-        isPremium: Boolean(data.isPremium),
-        subscriptionEndDate:
-          typeof data.subscriptionEndDate === 'number' ? data.subscriptionEndDate : null,
-        telegramChatId: typeof data.telegramChatId === 'string' ? data.telegramChatId : '',
-        status: typeof data.status === 'string' ? data.status : 'none',
+        isPremium: nextIsPremium,
+        subscriptionEndDate: nextEndDate,
+        telegramChatId: nextChatId,
+        status: nextStatus,
       });
+
+      if (!authUser && activeTelegramId && data.found === true) {
+        setTelegramSession((prev) => {
+          if (!prev || prev.telegramId !== activeTelegramId) return prev;
+          const nextPlan: 'pro' | 'start' = nextIsPremium ? 'pro' : 'start';
+          if (
+            prev.isPro === nextIsPremium &&
+            prev.plan === nextPlan &&
+            prev.proExpiresAt === nextEndDate
+          ) {
+            return prev;
+          }
+          const updated: TelegramSession = {
+            ...prev,
+            isPro: nextIsPremium,
+            plan: nextPlan,
+            proExpiresAt: nextEndDate,
+          };
+          saveStoredTelegramSession(updated);
+          return updated;
+        });
+      }
     } catch {
       // ignore transient network errors
     } finally {
       setRefreshingSubscription(false);
     }
-  }, [authUser]);
+  }, [authUser, activeTelegramId]);
 
   useEffect(() => {
-    if (!authUser) {
+    if (!authUser && !activeTelegramId) {
       setServerSubStatus(null);
       return;
     }
@@ -344,7 +384,7 @@ export function useAppAuth({
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [authUser, refreshSubscriptionStatus]);
+  }, [authUser, activeTelegramId, refreshSubscriptionStatus]);
 
   return {
     authReady,

@@ -1,20 +1,34 @@
 import { useState } from 'react';
-import { Check, ClipboardList, Copy, Minus, Plus, Printer, Trash2 } from 'lucide-react';
+import { Check, ClipboardList, Copy, Minus, Plus, Printer, RefreshCw, Trash2 } from 'lucide-react';
 import type { HomeworkAssignment, Subject } from '../../types.ts';
 import { SUBJECT_LABELS } from '../../lib/gamification.ts';
 
 interface AdminLmsTabProps {
   assignments: HomeworkAssignment[];
-  onSaveAssignments: (next: HomeworkAssignment[]) => void;
+  busy: boolean;
+  onCreateAssignment: (payload: {
+    title: string;
+    groupName: string;
+    subject: Subject | 'aralash';
+    questionCount: number;
+    dueDate: string;
+    note: string;
+    totalStudents: number;
+  }) => Promise<boolean>;
+  onUpdateCompleted: (id: string, nextCount: number) => Promise<void>;
+  onDeleteAssignment: (id: string) => Promise<void>;
   onOpenPdf: () => void;
-  onStatusMessage: (msg: string) => void;
+  onRefresh: () => void;
 }
 
 export function AdminLmsTab({
   assignments,
-  onSaveAssignments,
+  busy,
+  onCreateAssignment,
+  onUpdateCompleted,
+  onDeleteAssignment,
   onOpenPdf,
-  onStatusMessage,
+  onRefresh,
 }: AdminLmsTabProps) {
   const [copiedHwId, setCopiedHwId] = useState<string | null>(null);
   const [hwTitle, setHwTitle] = useState('');
@@ -28,25 +42,22 @@ export function AdminLmsTab({
   });
   const [hwNote, setHwNote] = useState('');
 
-  const handleCreateAssignment = (e: React.FormEvent) => {
+  const handleCreateAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!hwTitle.trim()) return;
-    const item: HomeworkAssignment = {
-      id: `hw_${Date.now()}`,
+    if (!hwTitle.trim() || busy) return;
+    const ok = await onCreateAssignment({
       title: hwTitle.trim(),
       groupName: hwGroup.trim() || 'Umumiy guruh',
       subject: hwSubject,
       questionCount: Math.max(5, Math.min(60, Number(hwCount) || 15)),
       dueDate: hwDue,
       note: hwNote.trim(),
-      completedCount: 0,
       totalStudents: Math.max(1, Math.min(100, Number(hwStudents) || 12)),
-      createdAt: Date.now(),
-    };
-    onSaveAssignments([item, ...assignments]);
-    setHwTitle('');
-    setHwNote('');
-    onStatusMessage('Yangi uyga vazifa guruhga biriktirildi.');
+    });
+    if (ok) {
+      setHwTitle('');
+      setHwNote('');
+    }
   };
 
   return (
@@ -148,9 +159,10 @@ export function AdminLmsTab({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="submit"
-              className="btn-primary-soft flex-1 h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer"
+              disabled={busy}
+              className="btn-primary-soft flex-1 h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
-              Vazifa yaratish
+              {busy ? 'Saqlanmoqda...' : 'Vazifa yaratish'}
             </button>
             <button
               type="button"
@@ -164,6 +176,20 @@ export function AdminLmsTab({
         </form>
 
         <div className="lg:col-span-7 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-[#5B6B82]">
+              Faol uyga vazifalar ({assignments.length}) — barcha o‘quvchilar kabinetida ko‘rinadi
+            </p>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D4E0F0] bg-white hover:bg-[#F4F8FD] text-xs font-semibold text-[#1A2B4B] cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+              Yangilash
+            </button>
+          </div>
           {assignments.length === 0 ? (
             <div className="rounded-2xl border border-[#DCE6F5] bg-white p-10 text-center space-y-2">
               <ClipboardList className="w-8 h-8 text-slate-300 mx-auto" />
@@ -217,8 +243,9 @@ export function AdminLmsTab({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onSaveAssignments(assignments.filter((a) => a.id !== hw.id))}
-                        className="h-8 w-8 rounded-lg border border-[#DDE6F2] text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer"
+                        disabled={busy}
+                        onClick={() => void onDeleteAssignment(hw.id)}
+                        className="h-8 w-8 rounded-lg border border-[#DDE6F2] text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer disabled:opacity-60"
                         aria-label="O‘chirish"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -240,35 +267,25 @@ export function AdminLmsTab({
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
+                          disabled={busy || hw.completedCount <= 0}
                           onClick={() =>
-                            onSaveAssignments(
-                              assignments.map((a) =>
-                                a.id === hw.id
-                                  ? { ...a, completedCount: Math.max(0, a.completedCount - 1) }
-                                  : a,
-                              ),
-                            )
+                            void onUpdateCompleted(hw.id, Math.max(0, hw.completedCount - 1))
                           }
-                          className="w-7 h-7 rounded-md border border-[#DDE6F2] bg-white hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-md border border-[#DDE6F2] bg-white hover:bg-slate-50 flex items-center justify-center cursor-pointer disabled:opacity-50"
                           aria-label="Kamaytirish"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
+                          disabled={busy || hw.completedCount >= hw.totalStudents}
                           onClick={() =>
-                            onSaveAssignments(
-                              assignments.map((a) =>
-                                a.id === hw.id
-                                  ? {
-                                      ...a,
-                                      completedCount: Math.min(a.totalStudents, a.completedCount + 1),
-                                    }
-                                  : a,
-                              ),
+                            void onUpdateCompleted(
+                              hw.id,
+                              Math.min(hw.totalStudents, hw.completedCount + 1),
                             )
                           }
-                          className="w-7 h-7 rounded-md border border-[#DDE6F2] bg-white hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-md border border-[#DDE6F2] bg-white hover:bg-slate-50 flex items-center justify-center cursor-pointer disabled:opacity-50"
                           aria-label="Oshirish"
                         >
                           <Plus className="w-3 h-3" />

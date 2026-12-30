@@ -47,3 +47,11 @@ export function formatDateTime(ts: number): string {
     return '';
   }
 }
+
+export function isLikelyFirestoreUid(id: string | undefined | null): boolean {
+  const cleaned = (id || '').trim();
+  if (!cleaned) return false;
+  if (cleaned.startsWith('tg_')) return false;
+  if (/^\d{5,20}$/.test(cleaned)) return false;
+  return /^[A-Za-z0-9_-]{6,128}$/.test(cleaned);
+}

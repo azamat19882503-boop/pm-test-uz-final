@@ -167,7 +167,7 @@ interface AppMainRoutesProps {
     data: Partial<Omit<Question, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
   ) => Promise<void>;
   onDeleteQuestion: (id: string) => Promise<void>;
-  onUpdateReportStatus: (reportId: string, status: ReportStatus) => Promise<void>;
+  onUpdateReportStatus: (reportId: string, status: ReportStatus, adminNote?: string) => Promise<void>;
   onDeleteReport: (reportId: string) => Promise<void>;
   onUpdateSubscription: (
     uid: string,
@@ -349,8 +349,9 @@ export function AppMainRoutes(props: AppMainRoutesProps) {
             questionsLoading={questionsLoading}
             activeMode={examHubMode}
             onModeChange={setExamHubMode}
-            userGrade={userProfile?.grade || '4-sinf'}
-            studentName={userProfile?.displayName || ''}
+            userGrade={displayedUserProfile?.grade || userProfile?.grade || '4-sinf'}
+            studentName={displayedUserProfile?.displayName || userProfile?.displayName || ''}
+            isGuest={!isSignedIn}
             isAdmin={isAdmin}
             isUnlocked={isAdminUnlocked}
             isPremium={isSubscriptionActive}

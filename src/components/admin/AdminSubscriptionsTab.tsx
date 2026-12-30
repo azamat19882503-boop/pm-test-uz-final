@@ -3,7 +3,7 @@ import { adminFetch } from '../../lib/adminApi.ts';
 import { Clock, Lock, RefreshCw, Search, ShieldCheck, Unlock } from 'lucide-react';
 import type { BotDisplayConfig, PendingApprovalItem, SubPlan, SubStatus, TelegramSubscriberItem } from './types';
 import { ADMIN_PAGE_SIZE, AdminPagination } from './AdminPagination.tsx';
-import { PLAN_DAYS_MAP } from './subscriptions/subscriptionHelpers.ts';
+import { isLikelyFirestoreUid, PLAN_DAYS_MAP } from './subscriptions/subscriptionHelpers.ts';
 import { PendingApprovalsSection } from './subscriptions/PendingApprovalsSection.tsx';
 import { SubscriptionActivateForm } from './subscriptions/SubscriptionActivateForm.tsx';
 import { SubscriptionConfigForm } from './subscriptions/SubscriptionConfigForm.tsx';
@@ -74,6 +74,7 @@ export function AdminSubscriptionsTab({
         return (
           s.fullName.toLowerCase().includes(q) ||
           s.telegramId.toLowerCase().includes(q) ||
+          (s.siteUserId || '').toLowerCase().includes(q) ||
           (s.username || '').toLowerCase().includes(q) ||
           (s.contact || '').toLowerCase().includes(q) ||
           (s.accessCode || '').toLowerCase().includes(q)
@@ -100,7 +101,11 @@ export function AdminSubscriptionsTab({
     return filteredSubscribers.slice(start, start + ADMIN_PAGE_SIZE);
   }, [filteredSubscribers, safePage]);
 
-  const callAction = async (url: string, body: Record<string, unknown>, successMsg: string) => {
+  const callAction = async (
+    url: string,
+    body: Record<string, unknown>,
+    successMsg: string,
+  ): Promise<Record<string, unknown> | null> => {
     setBusy(true);
     setNotice('');
     try {
@@ -109,15 +114,17 @@ export function AdminSubscriptionsTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) {
-        setNotice(data?.error || 'Xatolik yuz berdi.');
-        return;
+        setNotice(typeof data?.error === 'string' ? data.error : 'Xatolik yuz berdi.');
+        return null;
       }
       setNotice(successMsg);
       onRefresh();
+      return data;
     } catch {
       setNotice('Server bilan bog‘lanishda xatolik.');
+      return null;
     } finally {
       setBusy(false);
     }
@@ -137,8 +144,15 @@ export function AdminSubscriptionsTab({
   };
 
   const handleSaveConfig = async () => {
-    await callAction('/api/admin/telegram/config', { ...cfg }, 'Telegram obuna bot sozlamalari saqlandi.');
-    cfgDirtyRef.current = false;
+    const res = await callAction(
+      '/api/admin/telegram/config',
+      { ...cfg },
+      'Telegram obuna bot sozlamalari saqlandi.',
+    );
+    if (res) {
+      cfgDirtyRef.current = false;
+      window.dispatchEvent(new Event('pm-system-config-updated'));
+    }
   };
 
   const updateCfg = (patch: Partial<BotDisplayConfig>) => {
@@ -146,13 +160,49 @@ export function AdminSubscriptionsTab({
     setCfg((prev) => ({ ...prev, ...patch }));
   };
 
-  const activateOneClick = (sub: TelegramSubscriberItem, targetPlan: SubPlan = sub.plan) => {
+  const toFirestoreDurationDays = (plan: SubPlan): 30 | 90 | 180 | 365 | 'unlimited' => {
+    if (plan === 'unlimited') return 'unlimited';
+    if (plan === '365d') return 365;
+    if (plan === '180d') return 180;
+    if (plan === '90d') return 90;
+    return 30;
+  };
+
+  const extractRealTelegramChatId = (telegramId: string): string | undefined =>
+    /^\d{5,20}$/.test(telegramId) && !/^9\d{13}$/.test(telegramId) ? telegramId : undefined;
+
+  const syncSubscriberMutationToFirestore = async (
+    updatedSub: TelegramSubscriberItem,
+    linkedUserId: string,
+    opts: {
+      isPro: boolean;
+      durationDays: 30 | 90 | 180 | 365 | 'unlimited' | 0;
+      expiresAtOverride?: number | null;
+    },
+    baseMsg: string,
+  ) => {
+    const targetUid = linkedUserId || updatedSub.siteUserId || '';
+    if (!onSyncSubscriptionToFirestore || !isLikelyFirestoreUid(targetUid)) return;
+    try {
+      await onSyncSubscriptionToFirestore(targetUid, {
+        ...opts,
+        telegramChatId: extractRealTelegramChatId(updatedSub.telegramId),
+      });
+      setNotice(`${baseMsg} Firestore bazasiga ham sinxronlandi!`);
+    } catch {
+      setNotice(
+        `${baseMsg} Firestore ga yozish uchun yuqoridagi so‘rovlar bo‘limidan "Firestore ga yozish" tugmasini bosing.`,
+      );
+    }
+  };
+
+  const activateOneClick = async (sub: TelegramSubscriberItem, targetPlan: SubPlan = sub.plan) => {
     const days = PLAN_DAYS_MAP[targetPlan];
     const msg =
       days === null
         ? `${sub.fullName} uchun cheksiz obuna faollashtirildi!`
         : `${sub.fullName} obunasi ${days} kunga faollashtirildi!`;
-    return callAction(
+    const data = await callAction(
       '/api/admin/subscribers/activate',
       {
         telegramId: sub.telegramId,
@@ -162,6 +212,76 @@ export function AdminSubscriptionsTab({
       },
       msg,
     );
+    const updatedSub = data?.subscriber as TelegramSubscriberItem | undefined;
+    const linkedUserId = typeof data?.linkedUserId === 'string' ? data.linkedUserId : '';
+    if (updatedSub) {
+      await syncSubscriberMutationToFirestore(
+        updatedSub,
+        linkedUserId,
+        {
+          isPro: true,
+          durationDays: toFirestoreDurationDays(targetPlan),
+          expiresAtOverride: updatedSub.expiresAt ?? undefined,
+        },
+        msg,
+      );
+    }
+  };
+
+  const handleSubscriberAction = async (
+    url: string,
+    body: Record<string, unknown>,
+    successMsg: string,
+  ) => {
+    const data = await callAction(url, body, successMsg);
+    const updatedSub = data?.subscriber as TelegramSubscriberItem | undefined;
+    if (!updatedSub) return;
+    const linkedUserId = typeof data?.linkedUserId === 'string' ? data.linkedUserId : '';
+    let finalMsg = successMsg;
+
+    if (url.endsWith('/reject') && data?.notifiedTelegram === true) {
+      finalMsg = `${successMsg} Foydalanuvchiga Telegram orqali xabar yuborildi.`;
+      setNotice(finalMsg);
+    }
+
+    if (url.endsWith('/extend')) {
+      await syncSubscriberMutationToFirestore(
+        updatedSub,
+        linkedUserId,
+        {
+          isPro: true,
+          durationDays: toFirestoreDurationDays(updatedSub.plan),
+          expiresAtOverride: updatedSub.expiresAt ?? undefined,
+        },
+        finalMsg,
+      );
+    } else if (url.endsWith('/toggle-block')) {
+      const activeNotExpired = Boolean(
+        updatedSub.status === 'active' &&
+          (updatedSub.expiresAt === null || updatedSub.expiresAt > Date.now()),
+      );
+      await syncSubscriberMutationToFirestore(
+        updatedSub,
+        linkedUserId,
+        {
+          isPro: activeNotExpired,
+          durationDays: activeNotExpired ? toFirestoreDurationDays(updatedSub.plan) : 0,
+          expiresAtOverride: activeNotExpired ? (updatedSub.expiresAt ?? undefined) : null,
+        },
+        finalMsg,
+      );
+    } else if (url.endsWith('/reject')) {
+      await syncSubscriberMutationToFirestore(
+        updatedSub,
+        linkedUserId,
+        {
+          isPro: false,
+          durationDays: 0,
+          expiresAtOverride: null,
+        },
+        finalMsg,
+      );
+    }
   };
 
   const copyCode = (code: string) => {
@@ -171,11 +291,14 @@ export function AdminSubscriptionsTab({
   };
 
   const syncApprovalToFirestore = async (item: PendingApprovalItem) => {
-    if (!onSyncSubscriptionToFirestore || item.userId.startsWith('tg_')) return;
+    if (!onSyncSubscriptionToFirestore || !isLikelyFirestoreUid(item.userId)) return;
+    const isRejected = item.status === 'rejected';
     await onSyncSubscriptionToFirestore(item.userId, {
-      isPro: true,
-      durationDays: item.days,
-      expiresAtOverride: item.subscriptionEndDate ?? Date.now() + item.days * 86_400_000,
+      isPro: !isRejected,
+      durationDays: isRejected ? 0 : item.days,
+      expiresAtOverride: isRejected
+        ? null
+        : (item.subscriptionEndDate ?? Date.now() + item.days * 86_400_000),
       telegramChatId: item.telegramChatId,
     });
   };
@@ -195,7 +318,7 @@ export function AdminSubscriptionsTab({
         return;
       }
       const approval = data?.approval as PendingApprovalItem | undefined;
-      if (approval && onSyncSubscriptionToFirestore && !approval.userId.startsWith('tg_')) {
+      if (approval && onSyncSubscriptionToFirestore && isLikelyFirestoreUid(approval.userId)) {
         try {
           await syncApprovalToFirestore(approval);
           setNotice(`${item.fullName} obunasi (${item.days} kun) tasdiqlandi va Firestore bazasiga yozildi!`);
@@ -203,7 +326,7 @@ export function AdminSubscriptionsTab({
           setNotice(`${item.fullName} obunasi serverda tasdiqlandi. Firestore ga yozish uchun "Firestore ga yozish" tugmasini bosing.`);
         }
       } else {
-        setNotice(`${item.fullName} obunasi (${item.days} kun) tasdiqlandi va Telegram xabari yuborildi!`);
+        setNotice(`${item.fullName} obunasi (${item.days} kun) tasdiqlandi!`);
       }
       onRefresh();
     } catch {
@@ -225,7 +348,22 @@ export function AdminSubscriptionsTab({
         setNotice(data?.error || 'So‘rovni rad etishda xatolik yuz berdi.');
         return;
       }
-      setNotice(`${item.fullName} so‘rovi rad etildi.`);
+      const approval = data?.approval as PendingApprovalItem | undefined;
+      if (onSyncSubscriptionToFirestore && isLikelyFirestoreUid(item.userId)) {
+        try {
+          await syncApprovalToFirestore({
+            ...(approval || item),
+            status: 'rejected',
+            isPremium: false,
+            subscriptionEndDate: null,
+          });
+          setNotice(`${item.fullName} so‘rovi rad etildi va Firestore bazasiga ham sinxronlandi.`);
+        } catch {
+          setNotice(`${item.fullName} so‘rovi serverda rad etildi. Firestore ga yozish uchun "Firestore ga yozish" tugmasini bosing.`);
+        }
+      } else {
+        setNotice(`${item.fullName} so‘rovi rad etildi.`);
+      }
       onRefresh();
     } catch {
       setNotice('Server bilan bog‘lanishda xatolik.');
@@ -318,20 +456,36 @@ export function AdminSubscriptionsTab({
       {/* Top 3 KPI Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="rounded-2xl border border-[#DCE6F5] bg-white p-5 flex items-center justify-between gap-3">
-          <div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#6C7E98]">
-              Tizim rejimi
-            </div>
-            <div className="text-[18px] font-extrabold text-[#0F1E3A] mt-1">
-              {cfg.systemClosed ? 'Yopiq (Obuna majburiy)' : 'Ochiq (Erkin kirish)'}
-            </div>
-            <p className="text-[12px] text-[#5B6B82] mt-1">
-              Obuna faqat Telegram bot orqali: {cfg.subBotUsername}
-            </p>
-          </div>
-          <div className={`h-11 w-11 rounded-xl flex items-center justify-center shrink-0 ${cfg.systemClosed ? 'bg-[#FEF3C7] text-[#D97706]' : 'bg-[#E6F7EE] text-[#15803D]'}`}>
-            {cfg.systemClosed ? <Lock className="h-5 w-5" /> : <Unlock className="h-5 w-5" />}
-          </div>
+          {(() => {
+            const autoCloseReached = Boolean(
+              cfg.autoCloseDate &&
+                /^\d{4}-\d{2}-\d{2}$/.test(cfg.autoCloseDate) &&
+                Date.now() >= Date.parse(`${cfg.autoCloseDate}T00:00:00+05:00`),
+            );
+            const effectiveClosed = cfg.systemClosed || autoCloseReached;
+            return (
+              <>
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#6C7E98]">
+                    Tizim rejimi
+                  </div>
+                  <div className="text-[18px] font-extrabold text-[#0F1E3A] mt-1">
+                    {effectiveClosed ? 'Yopiq (Obuna majburiy)' : 'Ochiq (Erkin kirish)'}
+                  </div>
+                  <p className="text-[12px] text-[#5B6B82] mt-1">
+                    {autoCloseReached && !cfg.systemClosed
+                      ? `Avtomatik yopildi (${cfg.autoCloseDate} sanasidan)`
+                      : cfg.autoCloseDate && !cfg.systemClosed
+                        ? `Avtomatik yopilish: ${cfg.autoCloseDate}`
+                        : `Obuna boti: ${cfg.subBotUsername}`}
+                  </p>
+                </div>
+                <div className={`h-11 w-11 rounded-xl flex items-center justify-center shrink-0 ${effectiveClosed ? 'bg-[#FEF3C7] text-[#D97706]' : 'bg-[#E6F7EE] text-[#15803D]'}`}>
+                  {effectiveClosed ? <Lock className="h-5 w-5" /> : <Unlock className="h-5 w-5" />}
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         <div className="rounded-2xl border border-[#DCE6F5] bg-white p-5 flex items-center justify-between gap-3">
@@ -479,7 +633,7 @@ export function AdminSubscriptionsTab({
                       onCopyCode={copyCode}
                       onOpenReceipt={setReceiptModal}
                       onActivate={(item, targetPlan) => void activateOneClick(item, targetPlan)}
-                      onAction={(url, body, msg) => void callAction(url, body, msg)}
+                      onAction={(url, body, msg) => void handleSubscriberAction(url, body, msg)}
                     />
                   ))}
                 </tbody>
@@ -511,7 +665,7 @@ export function AdminSubscriptionsTab({
           busy={busy}
           onClose={() => setReceiptModal(null)}
           onReject={async (sub) => {
-            await callAction(
+            await handleSubscriberAction(
               `/api/admin/subscribers/${sub.telegramId}/reject`,
               {},
               'Chek rad etildi.',

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, CloudUpload, Search, Send, XCircle } from 'lucide-react';
 import type { PendingApprovalItem } from '../types';
 import { ADMIN_PAGE_SIZE, AdminPagination } from '../AdminPagination.tsx';
-import { formatDateTime, PLAN_LABELS } from './subscriptionHelpers.ts';
+import { formatDateTime, isLikelyFirestoreUid, PLAN_LABELS } from './subscriptionHelpers.ts';
 
 interface PendingApprovalsSectionProps {
   approvals: PendingApprovalItem[];
@@ -184,7 +184,7 @@ export function PendingApprovalsSection({
                           User ID: {item.userId}
                         </div>
                         <div className="text-[11px] text-[#64748B] mt-0.5">
-                          TG Chat ID: {item.telegramChatId} · {formatDateTime(item.updatedAt)}
+                          {item.telegramChatId ? `TG Chat ID: ${item.telegramChatId}` : 'Sayt orqali chek'} · {formatDateTime(item.updatedAt)}
                         </div>
                       </td>
                       <td className="py-3 px-4 align-top">
@@ -227,7 +227,9 @@ export function PendingApprovalsSection({
                               <span>Rad etish</span>
                             </button>
                           )}
-                          {item.status === 'approved' && onSyncFirestore && (
+                          {(item.status === 'approved' || item.status === 'rejected') &&
+                            onSyncFirestore &&
+                            isLikelyFirestoreUid(item.userId) && (
                             <button
                               type="button"
                               disabled={busy}

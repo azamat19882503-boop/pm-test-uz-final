@@ -10,6 +10,7 @@ import {
   Loader2,
   Send,
   ShieldCheck,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -19,6 +20,7 @@ import type { PremiumFeatureInfo } from '../lib/accessControl.ts';
 import { isValidSafeDataUrl } from '../lib/visualSanitizer.ts';
 import { PLATFORM_CONFIG, sanitizeTelegramHandle } from '../lib/platformConfig.ts';
 import { fetchWithTimeout, isFetchTimeoutError, readJsonSafe } from '../lib/http.ts';
+import { auth } from '../lib/firebase/core.ts';
 
 export type PaidSubscriptionPlan = '30d' | '90d' | '180d';
 
@@ -96,8 +98,9 @@ interface PublicSubConfig {
   channelUsername: string;
   cardNumber: string;
   cardHolder: string;
-  discountCode: string;
-  discountPercent: number;
+  systemClosed: boolean;
+  autoCloseDate: string;
+  discountAvailable: boolean;
   plans: Array<{ id: string; days: number | null; priceUzs: number }>;
 }
 
@@ -107,10 +110,19 @@ const DEFAULT_SUB_CONFIG: PublicSubConfig = {
   channelUsername: PLATFORM_CONFIG.channelUsername,
   cardNumber: '',
   cardHolder: '',
-  discountCode: '',
-  discountPercent: 0,
+  systemClosed: false,
+  autoCloseDate: '',
+  discountAvailable: false,
   plans: [],
 };
+
+interface AppliedPromo {
+  code: string;
+  percent: number;
+  originalAmountUzs: number;
+  discountUzs: number;
+  finalAmountUzs: number;
+}
 
 const MAX_RAW_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_RECEIPT_DATA_URL_LEN = 190_000;
@@ -203,8 +215,13 @@ export function SubscriptionModal({
     planLabel: string;
     days: number;
     amountUzs: number;
+    linkedAccount: boolean;
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<'card' | 'code' | 'msg' | ''>('');
+  const [promoInput, setPromoInput] = useState('');
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [promoError, setPromoError] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<AppliedPromo | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -212,6 +229,7 @@ export function SubscriptionModal({
     setSelectedPlan(initialPlan);
     setErrorMsg('');
     setSubmittedRef(null);
+    setPromoError('');
     setFullName((prev) => prev || userProfile?.displayName || '');
 
     let cancelled = false;
@@ -225,8 +243,9 @@ export function SubscriptionModal({
           channelUsername: typeof data.channelUsername === 'string' ? data.channelUsername : DEFAULT_SUB_CONFIG.channelUsername,
           cardNumber: typeof data.cardNumber === 'string' ? data.cardNumber : '',
           cardHolder: typeof data.cardHolder === 'string' ? data.cardHolder : '',
-          discountCode: typeof data.discountCode === 'string' ? data.discountCode : '',
-          discountPercent: typeof data.discountPercent === 'number' ? data.discountPercent : 0,
+          systemClosed: Boolean(data.systemClosed),
+          autoCloseDate: typeof data.autoCloseDate === 'string' ? data.autoCloseDate : '',
+          discountAvailable: Boolean(data.discountAvailable),
           plans: Array.isArray(data.plans) ? data.plans : [],
         });
       })
@@ -261,6 +280,13 @@ export function SubscriptionModal({
     [plans, selectedPlan],
   );
 
+  const effectiveDiscountUzs = useMemo(() => {
+    if (!appliedPromo) return 0;
+    return Math.round((activePlan.priceUzs * appliedPromo.percent) / 100);
+  }, [activePlan.priceUzs, appliedPromo]);
+
+  const finalPriceUzs = Math.max(0, activePlan.priceUzs - effectiveDiscountUzs);
+
   const botHandle = sanitizeTelegramHandle(config.subBotUsername || config.botUsername);
   const telegramDisplay = `@${botHandle}`;
   const effectiveUserId = (userProfile?.uid || telegramCode || 'guest').replace(/[^A-Za-z0-9_-]/g, '');
@@ -273,12 +299,54 @@ export function SubscriptionModal({
       'Assalomu alaykum! PM-Ustoz PRO obunasini faollashtirmoqchiman.',
       `O‘quvchi: ${fullName.trim() || userProfile?.displayName || 'Farzandim'}`,
       `Profil ID: ${telegramCode}`,
-      `Tanlangan tarif: ${activePlan.label} (${activePlan.shortLabel}) — ${formatUzs(activePlan.priceUzs)}`,
+      `Tanlangan tarif: ${activePlan.label} (${activePlan.shortLabel}) — ${formatUzs(finalPriceUzs)}`,
     ];
+    if (appliedPromo) {
+      lines.push(`Promo kod: ${appliedPromo.code} (-${appliedPromo.percent}%, asosiy narx: ${formatUzs(activePlan.priceUzs)})`);
+    }
     if (contact.trim()) lines.push(`Aloqa: ${contact.trim()}`);
     if (note.trim()) lines.push(`Izoh: ${note.trim()}`);
     return lines.join('\n');
-  }, [activePlan, contact, fullName, note, telegramCode, userProfile?.displayName]);
+  }, [activePlan, appliedPromo, contact, finalPriceUzs, fullName, note, telegramCode, userProfile?.displayName]);
+
+  const handleApplyPromo = async () => {
+    const code = promoInput.trim().toUpperCase();
+    setPromoError('');
+    if (!code) {
+      setPromoError('Iltimos, promo kodni kiriting.');
+      return;
+    }
+    setPromoBusy(true);
+    try {
+      const res = await fetchWithTimeout(
+        '/api/subscriptions/validate-promo',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, plan: activePlan.id }),
+        },
+        10_000,
+      );
+      const data = await readJsonSafe<Partial<AppliedPromo> & { valid?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.valid || !data.code || !data.percent) {
+        setAppliedPromo(null);
+        setPromoError(data?.error || 'Promo kod noto‘g‘ri yoki faol emas.');
+        return;
+      }
+      setAppliedPromo({
+        code: String(data.code),
+        percent: Number(data.percent),
+        originalAmountUzs: Number(data.originalAmountUzs || activePlan.priceUzs),
+        discountUzs: Number(data.discountUzs || 0),
+        finalAmountUzs: Number(data.finalAmountUzs || activePlan.priceUzs),
+      });
+      setPromoInput(String(data.code));
+    } catch {
+      setPromoError('Promo kodni tekshirishda xatolik yuz berdi.');
+    } finally {
+      setPromoBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -325,21 +393,45 @@ export function SubscriptionModal({
 
     const numericId = contact.replace(/[^\d]/g, '');
     const tgUsername = contact.trim().startsWith('@') ? contact.trim().slice(1) : '';
+    const sessionTgId =
+      userProfile?.uid?.startsWith('tg_') && /^\d{5,20}$/.test(userProfile.uid.slice(3))
+        ? userProfile.uid.slice(3)
+        : '';
+    const resolvedTelegramId =
+      /^\d{5,20}$/.test(numericId) && !contact.trim().startsWith('+')
+        ? numericId
+        : sessionTgId;
 
     setSubmitting(true);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (
+        auth?.currentUser &&
+        userProfile?.uid &&
+        !userProfile.uid.startsWith('tg_') &&
+        auth.currentUser.uid === userProfile.uid
+      ) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        } catch {
+          // continue without token if token fetch fails; server handles unauthenticated submissions
+        }
+      }
+
       const res = await fetchWithTimeout(
         '/api/subscriptions/submit-receipt',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             plan: activePlan.id,
             fullName: trimmedName,
-            telegramId: /^\d{5,20}$/.test(numericId) && !contact.trim().startsWith('+') ? numericId : '',
+            telegramId: resolvedTelegramId,
             username: tgUsername,
             contact: contact.trim(),
             note: note.trim() || `Profil ID: ${telegramCode}`,
+            promoCode: appliedPromo?.code || undefined,
             receiptImageDataUrl: receiptDataUrl || undefined,
           }),
         },
@@ -350,6 +442,7 @@ export function SubscriptionModal({
         referenceId?: string;
         days?: number;
         amountUzs?: number;
+        linkedAccount?: boolean;
       }>(res);
       if (!res.ok) {
         setErrorMsg(data?.error || 'Chekni yuborishda xatolik yuz berdi.');
@@ -359,7 +452,8 @@ export function SubscriptionModal({
         referenceId: String(data?.referenceId || telegramCode),
         planLabel: `${activePlan.label} (${activePlan.shortLabel})`,
         days: Number(data?.days || activePlan.days),
-        amountUzs: Number(data?.amountUzs || activePlan.priceUzs),
+        amountUzs: Number(data?.amountUzs || finalPriceUzs),
+        linkedAccount: Boolean(data?.linkedAccount),
       });
     } catch (err) {
       setErrorMsg(
@@ -442,6 +536,12 @@ export function SubscriptionModal({
                 <span className="text-slate-500">Summa:</span>
                 <span className="font-mono font-bold text-[#1D4ED8]">{formatUzs(submittedRef.amountUzs)}</span>
               </div>
+              {submittedRef.linkedAccount && (
+                <div className="flex justify-between gap-2 pt-1 border-t border-[#DDE6F2]">
+                  <span className="text-slate-500">Akkaunt holati:</span>
+                  <span className="font-semibold text-emerald-700">Profilingizga bog‘langan</span>
+                </div>
+              )}
             </div>
             <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
               <a
@@ -598,13 +698,28 @@ export function SubscriptionModal({
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      To‘lov summasi: <strong className="text-[#0F2140]">{formatUzs(activePlan.priceUzs)}</strong>
+                      To‘lov summasi:{' '}
+                      {appliedPromo && (
+                        <span className="line-through text-slate-400 mr-1.5">
+                          {formatUzs(activePlan.priceUzs)}
+                        </span>
+                      )}
+                      <strong className={appliedPromo ? 'text-emerald-700' : 'text-[#0F2140]'}>
+                        {formatUzs(finalPriceUzs)}
+                      </strong>
                     </p>
                   </>
                 ) : (
                   <p className="text-xs text-slate-600 leading-relaxed">
                     Karta raqamini pastdagi <strong>{telegramDisplay}</strong> tugmasi orqali 1 klikda oling. To‘lov summasi:{' '}
-                    <strong className="text-[#0F2140]">{formatUzs(activePlan.priceUzs)}</strong>.
+                    {appliedPromo && (
+                      <span className="line-through text-slate-400 mr-1">
+                        {formatUzs(activePlan.priceUzs)}
+                      </span>
+                    )}
+                    <strong className={appliedPromo ? 'text-emerald-700' : 'text-[#0F2140]'}>
+                      {formatUzs(finalPriceUzs)}
+                    </strong>.
                   </p>
                 )}
               </div>
@@ -748,6 +863,60 @@ export function SubscriptionModal({
                 />
               </label>
 
+              {config.discountAvailable && (
+                <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-3 space-y-2">
+                  <div className="text-[11.5px] font-semibold text-[#0F2140] flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 text-[#2563EB]" />
+                    <span>Chegirma promo kodi (ixtiyoriy)</span>
+                  </div>
+                  {appliedPromo ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs">
+                      <div className="text-emerald-900">
+                        <strong className="font-mono">{appliedPromo.code}</strong> qo‘llandi:{' '}
+                        <strong>-{appliedPromo.percent}%</strong> ({formatUzs(effectiveDiscountUzs)} tejaldi)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedPromo(null);
+                          setPromoInput('');
+                          setPromoError('');
+                        }}
+                        className="text-emerald-700 hover:text-emerald-900 font-bold cursor-pointer px-1"
+                        aria-label="Promo kodni olib tashlash"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={promoInput}
+                        onChange={(e) => {
+                          setPromoInput(e.target.value.toUpperCase());
+                          if (promoError) setPromoError('');
+                        }}
+                        placeholder="Promo kodni kiriting"
+                        maxLength={24}
+                        className="flex-1 h-9 px-3 rounded-lg border border-[#CBD5E1] bg-white font-mono text-xs text-[#0F1E3A] uppercase focus:outline-none focus:border-[#2563EB]"
+                      />
+                      <button
+                        type="button"
+                        disabled={promoBusy || !promoInput.trim()}
+                        onClick={() => void handleApplyPromo()}
+                        className="h-9 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {promoBusy ? 'Tekshirilmoqda...' : 'Qo‘llash'}
+                      </button>
+                    </div>
+                  )}
+                  {promoError && (
+                    <p className="text-[11px] font-semibold text-red-700">{promoError}</p>
+                  )}
+                </div>
+              )}
+
               {errorMsg && (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
                   {errorMsg}
@@ -764,7 +933,7 @@ export function SubscriptionModal({
                 <span>
                   {submitting
                     ? 'Yuborilmoqda...'
-                    : `Chekni yuborish (${activePlan.label} — ${formatUzs(activePlan.priceUzs)})`}
+                    : `Chekni yuborish (${activePlan.label} — ${formatUzs(finalPriceUzs)})`}
                 </span>
               </button>
             </div>

@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { PRIMARY_ADMIN_EMAILS } from '../src/lib/adminConfig.ts';
 import {
   extractBearerToken,
   getFirebaseDatabaseId,
@@ -7,30 +8,31 @@ import {
   type VerifiedFirebaseToken,
 } from './firebaseToken.js';
 
-const DEFAULT_ADMIN_EMAILS = [
-  'azamat19882503@gmail.com',
-  'sarvinoz19941403@gmail.com',
-];
-
 const ADMIN_DOC_CACHE_TTL_MS = 5 * 60 * 1000;
 const adminDocCache = new Map<string, { allowed: boolean; expiresAt: number }>();
 
+export type AdminRoleSource = 'primary' | 'env' | 'firestore_doc';
+
 export interface AuthenticatedAdminRequest extends Request {
   adminUser?: VerifiedFirebaseToken;
+  adminRoleSource?: AdminRoleSource;
 }
 
-function getAllowedAdminEmails(): Set<string> {
-  const emails = new Set<string>(DEFAULT_ADMIN_EMAILS);
+export function getEnvAdminEmails(): string[] {
   const extra = (process.env.ADMIN_EMAILS || '').trim();
-  if (extra) {
-    for (const part of extra.split(/[,\s]+/)) {
-      const cleaned = part.trim().toLowerCase();
-      if (cleaned && cleaned.includes('@')) {
-        emails.add(cleaned);
-      }
+  if (!extra) return [];
+  const emails = new Set<string>();
+  for (const part of extra.split(/[,\s]+/)) {
+    const cleaned = part.trim().toLowerCase();
+    if (cleaned && cleaned.includes('@')) {
+      emails.add(cleaned);
     }
   }
-  return emails;
+  return Array.from(emails);
+}
+
+function getPrimaryAdminEmailSet(): Set<string> {
+  return new Set<string>(PRIMARY_ADMIN_EMAILS.map((e) => e.toLowerCase()));
 }
 
 async function hasFirestoreAdminDoc(uid: string, bearerToken: string): Promise<boolean> {
@@ -114,19 +116,33 @@ export async function requireAdminAuth(
   }
 
   const emailLower = verified.email.trim().toLowerCase();
-  const isPrimaryAdmin = emailLower.length > 0 && getAllowedAdminEmails().has(emailLower);
+  const isPrimaryAdmin = emailLower.length > 0 && getPrimaryAdminEmailSet().has(emailLower);
 
-  if (!isPrimaryAdmin) {
-    const isDynamicAdmin = await hasFirestoreAdminDoc(verified.uid, bearer);
-    if (!isDynamicAdmin) {
-      res.status(403).json({
-        error: 'Bu amal faqat tasdiqlangan administratorlar uchun ruxsat etilgan.',
-        code: 'ADMIN_FORBIDDEN',
-      });
-      return;
-    }
+  if (isPrimaryAdmin) {
+    req.adminUser = verified;
+    req.adminRoleSource = 'primary';
+    next();
+    return;
   }
 
-  req.adminUser = verified;
-  next();
+  const isDynamicAdmin = await hasFirestoreAdminDoc(verified.uid, bearer);
+  if (isDynamicAdmin) {
+    req.adminUser = verified;
+    req.adminRoleSource = 'firestore_doc';
+    next();
+    return;
+  }
+
+  const isEnvAdmin = emailLower.length > 0 && getEnvAdminEmails().includes(emailLower);
+  if (isEnvAdmin) {
+    req.adminUser = verified;
+    req.adminRoleSource = 'env';
+    next();
+    return;
+  }
+
+  res.status(403).json({
+    error: 'Bu amal faqat tasdiqlangan administratorlar uchun ruxsat etilgan.',
+    code: 'ADMIN_FORBIDDEN',
+  });
 }

@@ -98,9 +98,7 @@ export const UZBEK_DISTRICTS = [
   'Nukus shahri',
 ];
 
-export const ADMIN_EMAILS = [
-  'azamat19882503@gmail.com',
-  'sarvinoz19941403@gmail.com',
-] as const;
-
-export const ADMIN_EMAIL = ADMIN_EMAILS[0];
+export {
+  PRIMARY_ADMIN_EMAIL as ADMIN_EMAIL,
+  PRIMARY_ADMIN_EMAILS as ADMIN_EMAILS,
+} from './adminConfig.ts';

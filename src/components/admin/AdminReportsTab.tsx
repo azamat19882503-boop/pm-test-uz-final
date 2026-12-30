@@ -28,7 +28,7 @@ interface AdminReportsTabProps {
     data: Partial<Omit<Question, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
   ) => Promise<void>;
   onDeleteQuestion: (id: string) => Promise<void>;
-  onUpdateReportStatus: (reportId: string, status: ReportStatus) => Promise<void>;
+  onUpdateReportStatus: (reportId: string, status: ReportStatus, adminNote?: string) => Promise<void>;
   onDeleteReport: (reportId: string) => Promise<void>;
   onStatusMessage?: (msg: string) => void;
 }
@@ -80,6 +80,7 @@ interface InlineEditDraft {
   options: [string, string, string, string];
   correctIndex: number;
   explanation: string;
+  adminNote: string;
   resolveAfterSave: boolean;
 }
 
@@ -132,6 +133,7 @@ export function AdminReportsTab({
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [busyReportId, setBusyReportId] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [rowError, setRowError] = useState<{ reportId: string; message: string } | null>(null);
   const [confirmDeleteQReportId, setConfirmDeleteQReportId] = useState<string | null>(null);
   const [confirmDeleteReportId, setConfirmDeleteReportId] = useState<string | null>(null);
@@ -191,6 +193,7 @@ export function AdminReportsTab({
       options: [q.options[0], q.options[1], q.options[2], q.options[3]],
       correctIndex: Math.max(0, Math.min(3, q.correctIndex)),
       explanation: q.explanation,
+      adminNote: rep.adminNote || replyDrafts[rep.id] || '',
       resolveAfterSave: rep.status === 'open',
     });
   };
@@ -241,7 +244,11 @@ export function AdminReportsTab({
       });
 
       if (editDraft.resolveAfterSave) {
-        await onUpdateReportStatus(editDraft.reportId, 'resolved');
+        await onUpdateReportStatus(
+          editDraft.reportId,
+          'resolved',
+          editDraft.adminNote.trim() || undefined,
+        );
       }
 
       setEditDraft(null);
@@ -260,14 +267,26 @@ export function AdminReportsTab({
   const handleStatusChange = async (rep: QuestionReport, nextStatus: ReportStatus) => {
     setBusyReportId(rep.id);
     setRowError(null);
+    const noteToSend = (replyDrafts[rep.id] ?? '').trim();
     try {
-      await onUpdateReportStatus(rep.id, nextStatus);
+      await onUpdateReportStatus(
+        rep.id,
+        nextStatus,
+        noteToSend ? noteToSend : undefined,
+      );
+      if (noteToSend) {
+        setReplyDrafts((prev) => {
+          const next = { ...prev };
+          delete next[rep.id];
+          return next;
+        });
+      }
       onStatusMessage?.(
         nextStatus === 'resolved'
-          ? 'Shikoyat "Hal qilindi" deb belgilandi.'
+          ? 'Shikoyat "Hal qilindi" deb belgilandi va o‘quvchiga holat yuborildi.'
           : nextStatus === 'open'
             ? 'Shikoyat qayta ochildi.'
-            : 'Shikoyat rad etildi.',
+            : 'Shikoyat rad etildi va o‘quvchiga holat yuborildi.',
       );
     } catch (err) {
       setRowError({
@@ -476,6 +495,9 @@ export function AdminReportsTab({
                     <span className="font-semibold text-[#0F1E3A]">
                       {rep.reporterName || 'O‘quvchi'}
                     </span>
+                    {rep.reporterTelegramId && (
+                      <span className="text-[#0284C7] font-medium">Telegram</span>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1 tabular-nums">
                       <Clock className="h-3 w-3" />
@@ -492,8 +514,15 @@ export function AdminReportsTab({
 
                   {rep.note && (
                     <div className="rounded-xl bg-[#F4F8FD] border border-[#DCE6F5] px-3 py-2 text-[12.5px] text-[#334155]">
-                      <span className="font-semibold text-[#0F1E3A]">Izoh: </span>
+                      <span className="font-semibold text-[#0F1E3A]">O‘quvchi izohi: </span>
                       {rep.note}
+                    </div>
+                  )}
+
+                  {rep.adminNote && (
+                    <div className="rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] px-3 py-2 text-[12.5px] text-[#14532D]">
+                      <span className="font-semibold">Ustoz javobi: </span>
+                      {rep.adminNote}
                     </div>
                   )}
 
@@ -627,6 +656,24 @@ export function AdminReportsTab({
                       />
                     </div>
 
+                    <div className="space-y-1">
+                      <label className="text-[11.5px] font-semibold text-[#334155] block">
+                        O‘quvchiga qisqa javob (ixtiyoriy)
+                      </label>
+                      <input
+                        type="text"
+                        value={editDraft.adminNote}
+                        onChange={(e) =>
+                          setEditDraft({
+                            ...editDraft,
+                            adminNote: e.target.value.slice(0, 300),
+                          })
+                        }
+                        placeholder="Masalan: Rahmat, to‘g‘ri javob B ga tuzatildi!"
+                        className="w-full h-9 rounded-xl border border-[#CBD5E1] bg-white px-3 text-[12.5px] text-[#0F1E3A] focus:outline-none focus:ring-2 focus:ring-[#0F62FE]/30 focus:border-[#0F62FE]"
+                      />
+                    </div>
+
                     <label className="inline-flex items-center gap-2 text-[12px] font-medium text-[#1E293B] cursor-pointer select-none">
                       <input
                         type="checkbox"
@@ -677,6 +724,23 @@ export function AdminReportsTab({
                   </div>
                 )}
 
+                {rep.status === 'open' && !isEditingThis && (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <input
+                      type="text"
+                      value={replyDrafts[rep.id] ?? ''}
+                      onChange={(e) =>
+                        setReplyDrafts((prev) => ({
+                          ...prev,
+                          [rep.id]: e.target.value.slice(0, 300),
+                        }))
+                      }
+                      placeholder="O‘quvchiga qisqa javob izohi (ixtiyoriy)..."
+                      className="flex-1 min-w-0 h-8 rounded-lg border border-[#D4E0F0] bg-[#F8FAFD] px-2.5 text-[12px] text-[#0F1E3A] focus:outline-none focus:ring-2 focus:ring-[#0F62FE]/25 focus:border-[#0F62FE]"
+                    />
+                  </div>
+                )}
+
                 {/* Action buttons */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#EEF3FA]">
                   <div className="flex flex-wrap items-center gap-2">
@@ -715,6 +779,18 @@ export function AdminReportsTab({
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         Qayta ochish
+                      </button>
+                    )}
+
+                    {rep.status === 'open' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleStatusChange(rep, 'dismissed')}
+                        disabled={isBusy}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F1F5F9] text-[12px] font-semibold text-[#475569] cursor-pointer disabled:opacity-60"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Rad etish
                       </button>
                     )}
 

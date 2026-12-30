@@ -14,6 +14,7 @@ import {
   persistBatchedXpUpdate,
   persistSessionProgress,
 } from '../lib/firebase.ts';
+import { auth } from '../lib/firebase/core.ts';
 import { computeNextStreak, getTodayDateKey } from '../lib/gamification.ts';
 import {
   computePrognosticScore,
@@ -32,7 +33,7 @@ import {
   saveEcoState,
   useOnlineStatus,
 } from '../lib/offlineSync.ts';
-import { logExamAttemptToServer } from '../lib/adminTracker.ts';
+import { getOrCreateVisitorId, logExamAttemptToServer } from '../lib/adminTracker.ts';
 import type { TelegramSession } from '../lib/telegramWebApp.ts';
 import type { ServerSubStatus } from './useAppAuth.ts';
 
@@ -204,10 +205,45 @@ export function useProgressAndSync({
     };
   }, [currentUid]);
 
-  // Flush offline queue automatically when back online and signed in (mutex-locked to avoid double XP)
+  const postReportToServer = useCallback(
+    async (payload: {
+      id: string;
+      questionId: string;
+      questionPrompt: string;
+      subject: Subject;
+      reason: ReportReason;
+      note: string;
+      reporterName?: string;
+      telegramId?: string;
+      visitorId?: string;
+    }): Promise<boolean> => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth?.currentUser && userProfile) {
+          try {
+            const token = await auth.currentUser.getIdToken();
+            if (token) headers.Authorization = `Bearer ${token}`;
+          } catch {
+            // continue without Bearer header
+          }
+        }
+        const res = await fetch('/api/reports', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    },
+    [userProfile],
+  );
+
+  // Flush offline queue automatically when back online (sessions require sign-in; reports work for all users)
   const flushOfflineQueue = useCallback(async () => {
-    if (!online || !userProfile || flushingRef.current) return;
-    const pendingSessions = ecoState.pendingSessions;
+    if (!online || flushingRef.current) return;
+    const pendingSessions = userProfile ? ecoState.pendingSessions : [];
     const pendingReports = ecoState.pendingReports;
     if (pendingSessions.length === 0 && pendingReports.length === 0) return;
 
@@ -218,87 +254,127 @@ export function useProgressAndSync({
     let workingProfile = userProfile;
 
     try {
-      for (const s of pendingSessions) {
-        try {
-          const nextXp = workingProfile.xp + s.xpEarned;
-          const nextStreak = computeNextStreak(workingProfile.lastSessionDate, workingProfile.streak);
-          const nextBestStreak = Math.max(workingProfile.bestStreak, nextStreak);
-          const newlyEarnedOwl = !workingProfile.goldenOwlEarned && nextStreak >= 7;
-          const nextGoldenOwl = workingProfile.goldenOwlEarned || nextStreak >= 7;
-          const nextMockTickets = workingProfile.mockTickets + (newlyEarnedOwl ? 1 : 0);
+      if (workingProfile) {
+        let sessionProfile: UserProfile = workingProfile;
+        for (const s of pendingSessions) {
+          try {
+            const nextXp = sessionProfile.xp + s.xpEarned;
+            const nextStreak = computeNextStreak(sessionProfile.lastSessionDate, sessionProfile.streak);
+            const nextBestStreak = Math.max(sessionProfile.bestStreak, nextStreak);
+            const newlyEarnedOwl = !sessionProfile.goldenOwlEarned && nextStreak >= 7;
+            const nextGoldenOwl = sessionProfile.goldenOwlEarned || nextStreak >= 7;
+            const nextMockTickets = sessionProfile.mockTickets + (newlyEarnedOwl ? 1 : 0);
 
-          const wrongSet = new Set([...s.wrongIds, ...workingProfile.wrongQuestionIds]);
-          for (const cid of s.completedIds) wrongSet.delete(cid);
-          const nextWrongIds = Array.from(wrongSet).slice(0, 50);
-          const nextCompletedIds = Array.from(
-            new Set([...s.completedIds, ...workingProfile.completedQuestionIds]),
-          ).slice(0, 200);
+            const wrongSet = new Set([...s.wrongIds, ...sessionProfile.wrongQuestionIds]);
+            for (const cid of s.completedIds) wrongSet.delete(cid);
+            const nextWrongIds = Array.from(wrongSet).slice(0, 50);
+            const nextCompletedIds = Array.from(
+              new Set([...s.completedIds, ...sessionProfile.completedQuestionIds]),
+            ).slice(0, 200);
 
-          const sessionActiveIso = new Date(s.createdAtMs || Date.now()).toISOString();
-          await persistSessionProgress({
-            profile: workingProfile,
-            nextXp,
-            nextStreak,
-            nextBestStreak,
-            nextGoldenOwl,
-            nextMockTickets,
-            nextTotalAnswered: workingProfile.totalAnswered + s.totalCount,
-            nextTotalCorrect: workingProfile.totalCorrect + s.correctCount,
-            nextWrongIds,
-            nextCompletedIds,
-            lastActiveDate: sessionActiveIso,
-            session: {
-              id: s.id,
-              userId: workingProfile.uid,
-              subject: s.subject,
-              correctCount: s.correctCount,
-              totalCount: s.totalCount,
-              xpEarned: s.xpEarned,
-              durationSeconds: s.durationSeconds,
-              dateKey: s.dateKey,
-            },
-            attempts: s.attempts.map((a) => ({ ...a, userId: workingProfile.uid })),
-          });
+            const sessionActiveIso = new Date(s.createdAtMs || Date.now()).toISOString();
+            await persistSessionProgress({
+              profile: sessionProfile,
+              nextXp,
+              nextStreak,
+              nextBestStreak,
+              nextGoldenOwl,
+              nextMockTickets,
+              nextTotalAnswered: sessionProfile.totalAnswered + s.totalCount,
+              nextTotalCorrect: sessionProfile.totalCorrect + s.correctCount,
+              nextWrongIds,
+              nextCompletedIds,
+              lastActiveDate: sessionActiveIso,
+              session: {
+                id: s.id,
+                userId: sessionProfile.uid,
+                subject: s.subject,
+                correctCount: s.correctCount,
+                totalCount: s.totalCount,
+                xpEarned: s.xpEarned,
+                durationSeconds: s.durationSeconds,
+                dateKey: s.dateKey,
+              },
+              attempts: s.attempts.map((a) => ({ ...a, userId: sessionProfile.uid })),
+            });
 
-          workingProfile = {
-            ...workingProfile,
-            xp: nextXp,
-            streak: nextStreak,
-            bestStreak: nextBestStreak,
-            lastSessionDate: s.dateKey,
-            lastActiveDate: sessionActiveIso,
-            goldenOwlEarned: nextGoldenOwl,
-            mockTickets: nextMockTickets,
-            totalAnswered: workingProfile.totalAnswered + s.totalCount,
-            totalCorrect: workingProfile.totalCorrect + s.correctCount,
-            wrongQuestionIds: nextWrongIds,
-            completedQuestionIds: nextCompletedIds,
-          };
-          syncedSessionIds.add(s.id);
-        } catch {
-          // Leave failed item in queue for next retry
+            sessionProfile = {
+              ...sessionProfile,
+              xp: nextXp,
+              streak: nextStreak,
+              bestStreak: nextBestStreak,
+              lastSessionDate: s.dateKey,
+              lastActiveDate: sessionActiveIso,
+              goldenOwlEarned: nextGoldenOwl,
+              mockTickets: nextMockTickets,
+              totalAnswered: sessionProfile.totalAnswered + s.totalCount,
+              totalCorrect: sessionProfile.totalCorrect + s.correctCount,
+              wrongQuestionIds: nextWrongIds,
+              completedQuestionIds: nextCompletedIds,
+            };
+            syncedSessionIds.add(s.id);
+          } catch {
+            // Leave failed item in queue for next retry
+          }
         }
+        workingProfile = sessionProfile;
       }
 
+      const fallbackVisitorId = getOrCreateVisitorId();
       for (const r of pendingReports) {
         try {
-          await createQuestionReportInDb({
+          const reporterName =
+            workingProfile?.displayName ||
+            r.reporterName ||
+            telegramSession?.displayName ||
+            'Mehmon o‘quvchi';
+          const telegramId =
+            r.reporterTelegramId ||
+            telegramSession?.telegramId ||
+            workingProfile?.telegramChatId ||
+            undefined;
+          const visitorId = r.visitorId || fallbackVisitorId;
+
+          const sentToServer = await postReportToServer({
             id: r.id,
             questionId: r.questionId,
             questionPrompt: r.questionPrompt,
             subject: r.subject,
             reason: r.reason,
             note: r.note,
-            reporterUid: workingProfile.uid,
-            reporterName: workingProfile.displayName,
+            reporterName,
+            telegramId,
+            visitorId,
           });
-          syncedReportIds.add(r.id);
+
+          let sentToFirestore = false;
+          if (workingProfile) {
+            try {
+              await createQuestionReportInDb({
+                id: r.id,
+                questionId: r.questionId,
+                questionPrompt: r.questionPrompt,
+                subject: r.subject,
+                reason: r.reason,
+                note: r.note,
+                reporterUid: workingProfile.uid,
+                reporterName: workingProfile.displayName,
+              });
+              sentToFirestore = true;
+            } catch {
+              // Server copy may still have succeeded
+            }
+          }
+
+          if (sentToServer || sentToFirestore) {
+            syncedReportIds.add(r.id);
+          }
         } catch {
           // Leave failed report in queue
         }
       }
 
-      if (syncedSessionIds.size > 0) {
+      if (workingProfile && syncedSessionIds.size > 0) {
         setUserProfile(workingProfile);
       }
       if (syncedSessionIds.size > 0 || syncedReportIds.size > 0) {
@@ -319,16 +395,21 @@ export function useProgressAndSync({
   }, [
     online,
     userProfile,
+    telegramSession,
     setUserProfile,
     ecoState.pendingSessions,
     ecoState.pendingReports,
     updateEcoState,
     refreshPublicData,
     isAdmin,
+    postReportToServer,
   ]);
 
   useEffect(() => {
-    if (online && userProfile && (ecoState.pendingSessions.length > 0 || ecoState.pendingReports.length > 0)) {
+    if (
+      online &&
+      ((userProfile && ecoState.pendingSessions.length > 0) || ecoState.pendingReports.length > 0)
+    ) {
       void flushOfflineQueue();
     }
   }, [online, userProfile, ecoState.pendingSessions.length, ecoState.pendingReports.length, flushOfflineQueue]);
@@ -494,24 +575,52 @@ export function useProgressAndSync({
       note: string;
     }): Promise<'sent' | 'queued'> => {
       const reportId = `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      if (userProfile && online) {
-        try {
-          await createQuestionReportInDb({
-            id: reportId,
-            questionId: params.question.id,
-            questionPrompt: params.question.prompt,
-            subject: params.question.subject,
-            reason: params.reason,
-            note: params.note,
-            reporterUid: userProfile.uid,
-            reporterName: userProfile.displayName,
-          });
+      const visitorId = getOrCreateVisitorId();
+      const reporterName =
+        userProfile?.displayName || telegramSession?.displayName || 'Mehmon o‘quvchi';
+      const telegramId =
+        telegramSession?.telegramId || userProfile?.telegramChatId || undefined;
+      const reporterUid =
+        userProfile?.uid || (telegramId ? `tg_${telegramId}` : `visitor_${visitorId}`);
+
+      if (online) {
+        let firestoreOk = false;
+        if (userProfile) {
+          try {
+            await createQuestionReportInDb({
+              id: reportId,
+              questionId: params.question.id,
+              questionPrompt: params.question.prompt,
+              subject: params.question.subject,
+              reason: params.reason,
+              note: params.note,
+              reporterUid: userProfile.uid,
+              reporterName: userProfile.displayName,
+            });
+            firestoreOk = true;
+          } catch {
+            // Fall back to server API
+          }
+        }
+
+        const serverOk = await postReportToServer({
+          id: reportId,
+          questionId: params.question.id,
+          questionPrompt: params.question.prompt,
+          subject: params.question.subject,
+          reason: params.reason,
+          note: params.note,
+          reporterName,
+          telegramId,
+          visitorId,
+        });
+
+        if (firestoreOk || serverOk) {
+          window.dispatchEvent(new Event('pm-reports-updated'));
           if (isAdmin) {
             await refreshPublicData(true);
           }
           return 'sent';
-        } catch {
-          // Fall through to offline queue
         }
       }
 
@@ -522,6 +631,10 @@ export function useProgressAndSync({
         subject: params.question.subject,
         reason: params.reason,
         note: params.note,
+        reporterUid,
+        reporterName,
+        reporterTelegramId: telegramId,
+        visitorId,
         createdAtMs: Date.now(),
       };
       updateEcoState((prev) => ({
@@ -536,15 +649,17 @@ export function useProgressAndSync({
           subject: params.question.subject,
           reason: params.reason,
           note: params.note,
-          reporterUid: userProfile?.uid || 'guest_local',
-          reporterName: userProfile?.displayName || 'Mehmon o‘quvchi',
+          reporterUid,
+          reporterName,
+          reporterTelegramId: telegramId,
           status: 'open',
+          source: 'server',
         },
         ...prev,
       ]);
       return 'queued';
     },
-    [userProfile, online, isAdmin, updateEcoState, refreshPublicData, setReports],
+    [userProfile, telegramSession, online, isAdmin, updateEcoState, refreshPublicData, setReports, postReportToServer],
   );
 
   const handleAddArenaXp = useCallback(
@@ -629,6 +744,19 @@ export function useProgressAndSync({
               };
             })();
 
+      const serverDenied =
+        serverSubStatus?.status === 'rejected' || serverSubStatus?.status === 'blocked';
+      if (serverDenied) {
+        return {
+          ...base,
+          isPro: false,
+          isPremium: false,
+          plan: 'start',
+          proExpiresAt: null,
+          subscriptionEndDate: null,
+          telegramChatId: serverSubStatus?.telegramChatId || base.telegramChatId,
+        };
+      }
       const serverActive = Boolean(
         serverSubStatus?.isPremium &&
           (!serverSubStatus.subscriptionEndDate || serverSubStatus.subscriptionEndDate > Date.now()),

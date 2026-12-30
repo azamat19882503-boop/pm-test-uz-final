@@ -36,6 +36,7 @@ import {
   normalizeForCompare,
 } from '../lib/questionDedupe.ts';
 import { fetchAdminUids, grantAdminRoleInDb, revokeAdminRoleInDb } from '../lib/firebase.ts';
+import { PRIMARY_ADMIN_EMAILS } from '../lib/adminConfig.ts';
 import { adminFetch } from '../lib/adminApi.ts';
 import { isFetchTimeoutError, readJsonSafe } from '../lib/http.ts';
 import { PLATFORM_CONFIG } from '../lib/platformConfig.ts';
@@ -83,7 +84,7 @@ interface AdminPanelViewProps {
     data: Partial<Omit<Question, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
   ) => Promise<void>;
   onDeleteQuestion: (id: string) => Promise<void>;
-  onUpdateReportStatus: (reportId: string, status: ReportStatus) => Promise<void>;
+  onUpdateReportStatus: (reportId: string, status: ReportStatus, adminNote?: string) => Promise<void>;
   onDeleteReport: (reportId: string) => Promise<void>;
   onUpdateSubscription?: (
     uid: string,
@@ -99,8 +100,7 @@ interface AdminPanelViewProps {
   currentAdminEmail?: string;
 }
 
-const PRIMARY_ADMIN_EMAILS = ['azamat19882503@gmail.com', 'sarvinoz19941403@gmail.com'];
-const LMS_STORAGE_KEY = 'pm_ustoz_lms_assignments_v1';
+
 
 const DEFAULT_BOT_STATUS: AdminOverviewResponse['botStatus'] = {
   botConfigured: false,
@@ -149,17 +149,6 @@ type AdminTab =
   | 'users'
   | 'lms';
 
-function loadAssignments(): HomeworkAssignment[] {
-  try {
-    const raw = window.localStorage.getItem(LMS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 export function AdminPanelView({
   questions,
   students,
@@ -189,6 +178,8 @@ export function AdminPanelView({
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [adminUids, setAdminUids] = useState<string[]>([]);
+  const [envAdminEmails, setEnvAdminEmails] = useState<string[]>([]);
+  const [envFirestoreWarning, setEnvFirestoreWarning] = useState(false);
   const [telegramPreselectId, setTelegramPreselectId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -202,7 +193,8 @@ export function AdminPanelView({
   const [statusMessage, setStatusMessage] = useState('');
   const [pdfOpen, setPdfOpen] = useState(false);
   const [aiImportOpen, setAiImportOpen] = useState(false);
-  const [assignments, setAssignments] = useState<HomeworkAssignment[]>(() => loadAssignments());
+  const [assignments, setAssignments] = useState<HomeworkAssignment[]>([]);
+  const [lmsBusy, setLmsBusy] = useState(false);
 
   const loadOverview = useCallback(
     async (range: TrafficRange = trafficRange) => {
@@ -235,17 +227,110 @@ export function AdminPanelView({
   }, [trafficRange, loadOverview]);
 
   useEffect(() => {
-    if (isAdmin) {
-      fetchAdminUids().then(setAdminUids).catch(() => undefined);
-    }
+    if (!isAdmin) return;
+    fetchAdminUids().then(setAdminUids).catch(() => undefined);
+    adminFetch('/api/admin/me')
+      .then((res) => (res.ok ? readJsonSafe<{ firestoreAdminReady?: boolean; envAdminEmails?: string[] }>(res) : null))
+      .then((data) => {
+        if (!data) return;
+        setEnvFirestoreWarning(data.firestoreAdminReady === false);
+        if (Array.isArray(data.envAdminEmails)) {
+          setEnvAdminEmails(data.envAdminEmails.filter((e): e is string => typeof e === 'string'));
+        }
+      })
+      .catch(() => undefined);
   }, [isAdmin]);
 
-  const saveAssignments = (next: HomeworkAssignment[]) => {
-    setAssignments(next);
+  const loadAssignmentsFromServer = useCallback(async () => {
     try {
-      window.localStorage.setItem(LMS_STORAGE_KEY, JSON.stringify(next));
+      const res = await fetch('/api/lms/assignments');
+      if (!res.ok) return;
+      const data = await readJsonSafe<{ assignments?: HomeworkAssignment[] }>(res);
+      if (Array.isArray(data?.assignments)) {
+        setAssignments(data.assignments);
+      }
     } catch {
-      // ignore storage quota errors
+      // ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAssignmentsFromServer();
+  }, [loadAssignmentsFromServer]);
+
+  const handleCreateAssignment = async (payload: {
+    title: string;
+    groupName: string;
+    subject: HomeworkAssignment['subject'];
+    questionCount: number;
+    dueDate: string;
+    note: string;
+    totalStudents: number;
+  }): Promise<boolean> => {
+    setLmsBusy(true);
+    try {
+      const res = await adminFetch('/api/admin/lms/assignments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await readJsonSafe<{ error?: string; assignment?: HomeworkAssignment }>(res);
+      if (!res.ok || !data?.assignment) {
+        setStatusMessage(data?.error || 'Uyga vazifani saqlashda xatolik yuz berdi.');
+        return false;
+      }
+      setAssignments((prev) => [data.assignment!, ...prev]);
+      window.dispatchEvent(new Event('pm-lms-updated'));
+      setStatusMessage('Yangi uyga vazifa serverga saqlandi va o‘quvchilar kabinetiga chiqarildi.');
+      return true;
+    } catch {
+      setStatusMessage('Server bilan bog‘lanishda xatolik.');
+      return false;
+    } finally {
+      setLmsBusy(false);
+    }
+  };
+
+  const handleUpdateAssignmentCount = async (id: string, nextCount: number) => {
+    setLmsBusy(true);
+    try {
+      const res = await adminFetch(`/api/admin/lms/assignments/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ completedCount: nextCount }),
+      });
+      const data = await readJsonSafe<{ error?: string; assignment?: HomeworkAssignment }>(res);
+      if (!res.ok || !data?.assignment) {
+        setStatusMessage(data?.error || 'Natijani yangilashda xatolik yuz berdi.');
+        return;
+      }
+      setAssignments((prev) => prev.map((a) => (a.id === id ? data.assignment! : a)));
+      window.dispatchEvent(new Event('pm-lms-updated'));
+    } catch {
+      setStatusMessage('Server bilan bog‘lanishda xatolik.');
+    } finally {
+      setLmsBusy(false);
+    }
+  };
+
+  const handleDeleteAssignment = async (id: string) => {
+    setLmsBusy(true);
+    try {
+      const res = await adminFetch(`/api/admin/lms/assignments/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await readJsonSafe<{ error?: string }>(res);
+      if (!res.ok) {
+        setStatusMessage(data?.error || 'Vazifani o‘chirishda xatolik yuz berdi.');
+        return;
+      }
+      setAssignments((prev) => prev.filter((a) => a.id !== id));
+      window.dispatchEvent(new Event('pm-lms-updated'));
+      setStatusMessage('Uyga vazifa o‘chirildi.');
+    } catch {
+      setStatusMessage('Server bilan bog‘lanishda xatolik.');
+    } finally {
+      setLmsBusy(false);
     }
   };
 
@@ -779,6 +864,16 @@ export function AdminPanelView({
             })}
           </div>
 
+          {/* Env-only admin Firestore sync warning */}
+          {isAdmin && envFirestoreWarning && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-5 py-3.5 text-[13px] text-[#92400E]"
+            >
+              <strong>Firestore huquqi kutilmoqda:</strong> Siz <code>ADMIN_EMAILS</code> orqali server admini sifatida tanildingiz, ammo <code>firestore.rules</code> da asosiy emaillar ro‘yxatida emassiz. Savollarni va foydalanuvchilarni Firestore da o‘zgartirish uchun asosiy admin «Foydalanuvchilar» bo‘limidan akkauntingizga admin huquqini (<code>/admins/&#123;uid&#125;</code>) bir marta berishi kerak.
+            </div>
+          )}
+
           {/* Mode Notice */}
           {!isAdmin && (
             <div className="rounded-2xl border border-[#DCE6F5] bg-white px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -976,7 +1071,8 @@ export function AdminPanelView({
         <AdminUsersTab
           students={students}
           adminUids={adminUids}
-          primaryAdminEmails={PRIMARY_ADMIN_EMAILS}
+          primaryAdminEmails={[...PRIMARY_ADMIN_EMAILS]}
+          envAdminEmails={envAdminEmails}
           currentAdminEmail={currentAdminEmail}
           onGrantAdmin={async (uid, email) => {
             await grantAdminRoleInDb(uid, email, currentAdminEmail || 'admin');
@@ -994,9 +1090,12 @@ export function AdminPanelView({
       {activeTab === 'lms' && (
         <AdminLmsTab
           assignments={assignments}
-          onSaveAssignments={saveAssignments}
+          busy={lmsBusy}
+          onCreateAssignment={handleCreateAssignment}
+          onUpdateCompleted={handleUpdateAssignmentCount}
+          onDeleteAssignment={handleDeleteAssignment}
           onOpenPdf={() => setPdfOpen(true)}
-          onStatusMessage={setStatusMessage}
+          onRefresh={() => void loadAssignmentsFromServer()}
         />
       )}
         </div>

@@ -78,8 +78,8 @@ export function QuestionReportModal({
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
               {doneMode === 'sent'
-                ? 'Rahmat! Ustozlarimiz bu savolni tez orada tekshirib, tuzatishadi.'
-                : 'Internet aloqasi tiklanganda yoki tizimga kirganingizda xabar avtomatik yuboriladi.'}
+                ? 'Rahmat! Ustozlarimiz savolni tekshirgach, holat va javob shaxsiy kabinetingizda (Telegram ulangan bo‘lsa botda ham) ko‘rsatiladi.'
+                : 'Internet aloqasi tiklanganda xabar avtomatik yuboriladi.'}
             </p>
             <button
               type="button"

@@ -8,6 +8,7 @@ import {
   getAdminIdList,
   getPaymentCardHolder,
   getPaymentCardNumber,
+  isGeneratedWebReferenceId,
   loadAdminState,
   PLAN_DAYS,
   PLAN_PRICES,
@@ -294,17 +295,27 @@ export async function activateApprovedSubscription(
   const appr = state.pendingApprovals[userId];
   const link = state.telegramLinks[userId];
   const directSub = state.subscribers[userId];
-  const tgId = appr?.telegramChatId || link?.telegramChatId || directSub?.telegramId || '';
-  if (!appr && !link && !directSub) return null;
+  const linkedSubs = Object.values(state.subscribers).filter((s) => s.siteUserId === userId);
+  const latestLinkedSub = linkedSubs.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const rawTgId =
+    appr?.telegramChatId ||
+    link?.telegramChatId ||
+    (directSub && !isGeneratedWebReferenceId(directSub.telegramId) ? directSub.telegramId : '') ||
+    (latestLinkedSub && !isGeneratedWebReferenceId(latestLinkedSub.telegramId)
+      ? latestLinkedSub.telegramId
+      : '');
+  const tgId = /^\d{5,20}$/.test(rawTgId) && !isGeneratedWebReferenceId(rawTgId) ? rawTgId : '';
+  if (!appr && !link && !directSub && linkedSubs.length === 0) return null;
 
   const now = Date.now();
   const plan: PaidPlanId =
     days === 365 ? '365d' : days === 180 ? '180d' : days === 90 ? '90d' : '30d';
+  const refSub = directSub || latestLinkedSub;
   const existingEnd =
     appr?.subscriptionEndDate && appr.subscriptionEndDate > now
       ? appr.subscriptionEndDate
-      : directSub?.expiresAt && directSub.expiresAt > now
-        ? directSub.expiresAt
+      : refSub?.expiresAt && refSub.expiresAt > now
+        ? refSub.expiresAt
         : now;
   const subscriptionEndDate = existingEnd + days * 24 * 60 * 60 * 1000;
 
@@ -312,22 +323,39 @@ export async function activateApprovedSubscription(
     userId,
     telegramChatId: tgId,
     fullName:
-      appr?.fullName || link?.fullName || directSub?.fullName || `Foydalanuvchi ${userId.slice(-4)}`,
-    username: appr?.username || link?.username || directSub?.username || '',
+      appr?.fullName ||
+      link?.fullName ||
+      refSub?.fullName ||
+      `Foydalanuvchi ${userId.slice(-4)}`,
+    username: appr?.username || link?.username || refSub?.username || '',
     plan,
     days,
     amountUzs: PLAN_PRICES[plan],
     status: 'approved',
     isPremium: true,
     subscriptionEndDate,
-    receiptFileId: appr?.receiptFileId,
-    receiptNote: appr?.receiptNote || `${days} kunlik obuna tasdiqlandi`,
+    receiptFileId: appr?.receiptFileId || refSub?.receiptFileId,
+    receiptNote: appr?.receiptNote || refSub?.receiptNote || `${days} kunlik obuna tasdiqlandi`,
     approvedAt: now,
     approvedBy,
-    createdAt: appr?.createdAt || now,
+    createdAt: appr?.createdAt || refSub?.createdAt || now,
     updatedAt: now,
   };
   state.pendingApprovals[userId] = updated;
+
+  const sharedAccessCode =
+    (tgId ? state.subscribers[tgId]?.accessCode : '') ||
+    refSub?.accessCode ||
+    generateAccessCode();
+
+  for (const linked of linkedSubs) {
+    linked.plan = plan;
+    linked.status = 'active';
+    linked.amountUzs = PLAN_PRICES[plan];
+    linked.expiresAt = subscriptionEndDate;
+    linked.accessCode = linked.accessCode || sharedAccessCode;
+    linked.updatedAt = now;
+  }
 
   if (tgId) {
     const existingSub = state.subscribers[tgId];
@@ -341,19 +369,20 @@ export async function activateApprovedSubscription(
       createdAt: existingSub?.createdAt || now,
       updatedAt: now,
       expiresAt: subscriptionEndDate,
-      accessCode: existingSub?.accessCode || generateAccessCode(),
+      accessCode: existingSub?.accessCode || sharedAccessCode,
       deviceLabel: existingSub?.deviceLabel || '',
       receiptNote: updated.receiptNote || 'Tasdiqlandi',
       receiptFileId: updated.receiptFileId || existingSub?.receiptFileId,
-      source: 'telegram',
-      contact: existingSub?.contact,
+      receiptImageDataUrl: existingSub?.receiptImageDataUrl || refSub?.receiptImageDataUrl,
+      source: existingSub?.source || refSub?.source || 'telegram',
+      contact: existingSub?.contact || refSub?.contact,
       siteUserId: userId,
       discountEligible: false,
     };
   }
   schedulePersistAdminState();
 
-  if (botToken && /^\d{5,20}$/.test(tgId)) {
+  if (botToken && tgId) {
     const targetUrl = resolveWebAppUrl();
     await enableChatWebAppMenuButton(botToken, tgId, targetUrl);
     await callTelegramApi(botToken, 'sendMessage', {
@@ -413,6 +442,7 @@ export async function sendTelegramPhotoFromDataUrl(
 export async function forwardWebReceiptToSubBot(opts: {
   state: AdminOperationalState;
   referenceId: string;
+  siteUserId?: string;
   fullName: string;
   username?: string;
   contact?: string;
@@ -429,12 +459,18 @@ export async function forwardWebReceiptToSubBot(opts: {
   const paidPlan: PaidPlanId =
     opts.plan === '90d' || opts.plan === '180d' || opts.plan === '365d' ? opts.plan : '30d';
   const days = PLAN_DAYS_PAID[paidPlan];
-  const prevAppr = opts.state.pendingApprovals[opts.referenceId];
+  const approvalKey = opts.siteUserId || opts.referenceId;
+  const prevAppr = opts.state.pendingApprovals[approvalKey];
   const existingSub = opts.state.subscribers[opts.referenceId];
+  const linkedTgId = opts.siteUserId ? opts.state.telegramLinks[opts.siteUserId]?.telegramChatId || '' : '';
+  const hasRealTelegramId =
+    /^\d{5,20}$/.test(opts.referenceId) && !isGeneratedWebReferenceId(opts.referenceId);
 
-  opts.state.pendingApprovals[opts.referenceId] = {
-    userId: opts.referenceId,
-    telegramChatId: /^\d{5,20}$/.test(opts.referenceId) ? opts.referenceId : prevAppr?.telegramChatId || '',
+  opts.state.pendingApprovals[approvalKey] = {
+    userId: approvalKey,
+    telegramChatId: hasRealTelegramId
+      ? opts.referenceId
+      : prevAppr?.telegramChatId || linkedTgId || '',
     fullName: opts.fullName,
     username: opts.username || prevAppr?.username || '',
     plan: paidPlan,
@@ -467,13 +503,14 @@ export async function forwardWebReceiptToSubBot(opts: {
     '🧾 Yangi to‘lov cheki (sayt orqali)!',
     `👤 Foydalanuvchi: ${opts.fullName}${opts.username ? ` (@${opts.username})` : ''}`,
     `📞 Aloqa: ${contactLine}`,
-    `🆔 ID: ${opts.referenceId}`,
+    ...(opts.siteUserId ? [`🔗 Sayt User ID: ${opts.siteUserId}`] : []),
+    `🆔 Chek ID: ${opts.referenceId}`,
     `📦 Tarif: ${getSubPlanLabel(opts.plan)} — ${formatAmountUzs(opts.amountUzs)}`,
     ...(opts.note ? [`💬 Izoh: ${opts.note}`] : []),
   ];
   const caption = captionLines.join('\n').slice(0, 1000);
 
-  const callbackKey = encodeCallbackUserKey(opts.referenceId);
+  const callbackKey = encodeCallbackUserKey(approvalKey);
   const replyMarkup = {
     inline_keyboard: [
       [
@@ -520,37 +557,54 @@ export async function rejectPendingSubscription(
   const appr = state.pendingApprovals[userId];
   const link = state.telegramLinks[userId];
   const directSub = state.subscribers[userId];
-  const tgId = appr?.telegramChatId || link?.telegramChatId || directSub?.telegramId || '';
-  if (!appr && !link && !directSub) return null;
+  const linkedSubs = Object.values(state.subscribers).filter((s) => s.siteUserId === userId);
+  const latestLinkedSub = linkedSubs.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const rawTgId =
+    appr?.telegramChatId ||
+    link?.telegramChatId ||
+    (directSub && !isGeneratedWebReferenceId(directSub.telegramId) ? directSub.telegramId : '') ||
+    (latestLinkedSub && !isGeneratedWebReferenceId(latestLinkedSub.telegramId)
+      ? latestLinkedSub.telegramId
+      : '');
+  const tgId = /^\d{5,20}$/.test(rawTgId) && !isGeneratedWebReferenceId(rawTgId) ? rawTgId : '';
+  if (!appr && !link && !directSub && linkedSubs.length === 0) return null;
 
+  const refSub = directSub || latestLinkedSub;
   const now = Date.now();
   const updated: PendingApprovalRecord = {
     userId,
     telegramChatId: tgId,
     fullName:
-      appr?.fullName || link?.fullName || directSub?.fullName || `Foydalanuvchi ${userId.slice(-4)}`,
-    username: appr?.username || link?.username || directSub?.username || '',
+      appr?.fullName ||
+      link?.fullName ||
+      refSub?.fullName ||
+      `Foydalanuvchi ${userId.slice(-4)}`,
+    username: appr?.username || link?.username || refSub?.username || '',
     plan: appr?.plan || '30d',
     days: appr?.days || 30,
     amountUzs: appr?.amountUzs || PLAN_PRICES['30d'],
     status: 'rejected',
     isPremium: false,
-    subscriptionEndDate: appr?.subscriptionEndDate ?? directSub?.expiresAt ?? null,
-    receiptFileId: appr?.receiptFileId || directSub?.receiptFileId,
-    receiptNote: appr?.receiptNote || directSub?.receiptNote,
+    subscriptionEndDate: null,
+    receiptFileId: appr?.receiptFileId || refSub?.receiptFileId,
+    receiptNote: appr?.receiptNote || refSub?.receiptNote,
     approvedAt: now,
     approvedBy: rejectedBy,
-    createdAt: appr?.createdAt || directSub?.createdAt || now,
+    createdAt: appr?.createdAt || refSub?.createdAt || now,
     updatedAt: now,
   };
   state.pendingApprovals[userId] = updated;
+  for (const linked of linkedSubs) {
+    linked.status = 'expired';
+    linked.updatedAt = now;
+  }
   if (tgId && state.subscribers[tgId]) {
     state.subscribers[tgId].status = 'expired';
     state.subscribers[tgId].updatedAt = now;
   }
   schedulePersistAdminState();
 
-  if (botToken && /^\d{5,20}$/.test(tgId)) {
+  if (botToken && tgId) {
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
       text: 'Kechirasiz, yuborilgan to‘lov chekini tasdiqlab bo‘lmadi. Iltimos, aniqroq skrinshot yuboring yoki administrator bilan bog‘laning.',

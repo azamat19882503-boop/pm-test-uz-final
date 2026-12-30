@@ -56,6 +56,11 @@ export function SubscriberRow({
         <div className="text-[11.5px] text-[#6C7E98] mt-0.5">
           ID: {sub.telegramId} {sub.username ? `· @${sub.username}` : ''}
         </div>
+        {sub.siteUserId && (
+          <div className="text-[10.5px] font-mono text-[#1D4ED8] mt-0.5 break-all">
+            Sayt UID: {sub.siteUserId}
+          </div>
+        )}
         {sub.contact && (
           <div className="text-[11px] text-[#334155] mt-0.5">Aloqa: {sub.contact}</div>
         )}

@@ -35,6 +35,12 @@ interface WeeklySimulatorViewProps {
   isAdmin?: boolean;
   isUnlocked?: boolean;
   onAddXp?: (xp: number) => void;
+  onDayCompleted?: (result: {
+    section: string;
+    correctCount: number;
+    totalQuestions: number;
+    durationSeconds: number;
+  }) => void;
 }
 
 const STORAGE_KEY = 'pm_weekly_sim_progress_v1';
@@ -151,6 +157,7 @@ export function WeeklySimulatorView({
   isAdmin = false,
   isUnlocked = false,
   onAddXp,
+  onDayCompleted,
 }: WeeklySimulatorViewProps) {
   const canBypassLocks = isAdmin || isUnlocked;
 
@@ -168,6 +175,7 @@ export function WeeklySimulatorView({
   const [timerRunning, setTimerRunning] = useState(false);
 
   const feedTopRef = useRef<HTMLDivElement | null>(null);
+  const dayAttemptStartRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     saveProgress(progress);
@@ -354,10 +362,17 @@ export function WeeklySimulatorView({
 
   const handleSelectOption = (question: Question, optionIdx: number) => {
     if (currentAnswers[question.id] !== undefined) return;
+    if (!dayAttemptStartRef.current[currentKey]) {
+      dayAttemptStartRef.current[currentKey] = Date.now();
+    }
     const nextDayAnswers = { ...currentAnswers, [question.id]: optionIdx };
-    const nextAllCorrect =
+    const nextAllAnswered =
       dayQuestions.length > 0 &&
-      dayQuestions.every((q) => nextDayAnswers[q.id] === q.correctIndex);
+      dayQuestions.every((q) => nextDayAnswers[q.id] !== undefined);
+    const nextCorrectCount = dayQuestions.filter(
+      (q) => nextDayAnswers[q.id] === q.correctIndex,
+    ).length;
+    const nextAllCorrect = dayQuestions.length > 0 && nextCorrectCount === dayQuestions.length;
 
     let shouldAwardXp = false;
     setProgress((prev) => {
@@ -383,9 +398,22 @@ export function WeeklySimulatorView({
     if (shouldAwardXp && onAddXp) {
       onAddXp(dayQuestions.length * 10);
     }
+
+    if (nextAllAnswered && onDayCompleted) {
+      const startedAt = dayAttemptStartRef.current[currentKey] || Date.now();
+      const timerElapsed = Math.max(0, timerPresetMinutes * 60 - secondsLeft);
+      const wallElapsed = Math.max(1, Math.min(14400, Math.round((Date.now() - startedAt) / 1000)));
+      onDayCompleted({
+        section: `Haftalik sinov: ${selectedWeek}-hafta, ${selectedDay}-kun`.slice(0, 80),
+        correctCount: nextCorrectCount,
+        totalQuestions: dayQuestions.length,
+        durationSeconds: timerElapsed > 0 ? timerElapsed : wallElapsed,
+      });
+    }
   };
 
   const handleRetryDay = () => {
+    delete dayAttemptStartRef.current[currentKey];
     setProgress((prev) => {
       const nextAnswers = { ...prev.answersByDay };
       delete nextAnswers[currentKey];

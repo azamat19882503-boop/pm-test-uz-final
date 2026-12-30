@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { adminFetch } from '../../lib/adminApi.ts';
-import { Bot, Megaphone, RefreshCw, Send, Trophy } from 'lucide-react';
+import { Bot, Megaphone, Pencil, RefreshCw, Send, Trophy } from 'lucide-react';
 import type { Question, UserProfile } from '../../types';
 import type {
   BotDisplayConfig,
@@ -67,6 +67,16 @@ export function AdminTelegramTab({
     skippedCooldown: number;
     checkedAt: number;
   } | null>(null);
+  const [editingOlympiad, setEditingOlympiad] = useState(false);
+  const [olyTitle, setOlyTitle] = useState(olympiad.title);
+  const [olySchedule, setOlySchedule] = useState(olympiad.nextScheduleLabel);
+
+  useEffect(() => {
+    if (!editingOlympiad) {
+      setOlyTitle(olympiad.title);
+      setOlySchedule(olympiad.nextScheduleLabel);
+    }
+  }, [olympiad.title, olympiad.nextScheduleLabel, editingOlympiad]);
 
   const marketingKpis = useMemo(() => {
     const now = Date.now();
@@ -236,6 +246,9 @@ export function AdminTelegramTab({
         return;
       }
       setNotice(okMsg);
+      if (url === '/api/admin/telegram/olympiad') {
+        window.dispatchEvent(new Event('pm-olympiad-updated'));
+      }
       onRefresh();
     } catch {
       setNotice('Server bilan bog‘lanishda xatolik.');
@@ -387,6 +400,14 @@ export function AdminTelegramTab({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              onClick={() => setEditingOlympiad((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D4E0F0] bg-white hover:bg-[#F4F8FD] text-[12.5px] font-semibold text-[#0F1E3A] cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              {editingOlympiad ? 'Bekor qilish' : 'Nom va jadval'}
+            </button>
+            <button
+              type="button"
               disabled={busy === 'oly_toggle'}
               onClick={() =>
                 void postJson(
@@ -418,6 +439,57 @@ export function AdminTelegramTab({
             </button>
           </div>
         </div>
+
+        {editingOlympiad && (
+          <div className="mt-4 pt-4 border-t border-[#E6EEF7] grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <label className="sm:col-span-5 block space-y-1">
+              <span className="text-[11.5px] font-semibold text-[#475569]">Olimpiada nomi</span>
+              <input
+                type="text"
+                maxLength={100}
+                value={olyTitle}
+                onChange={(e) => setOlyTitle(e.target.value)}
+                placeholder="Respublika PM Olimpiadasi"
+                className="w-full h-10 px-3 rounded-xl border border-[#D4E0F0] bg-[#F8FAFC] text-[13px] text-[#0F1E3A] focus:outline-none focus:border-[#0F62FE]"
+              />
+            </label>
+            <label className="sm:col-span-5 block space-y-1">
+              <span className="text-[11.5px] font-semibold text-[#475569]">
+                Jadval vaqti (Toshkent)
+              </span>
+              <input
+                type="text"
+                maxLength={80}
+                value={olySchedule}
+                onChange={(e) => setOlySchedule(e.target.value)}
+                placeholder="Yakshanba 20:00–21:00"
+                className="w-full h-10 px-3 rounded-xl border border-[#D4E0F0] bg-[#F8FAFC] text-[13px] text-[#0F1E3A] focus:outline-none focus:border-[#0F62FE]"
+              />
+            </label>
+            <div className="sm:col-span-2">
+              <button
+                type="button"
+                disabled={busy === 'oly_schedule'}
+                onClick={async () => {
+                  await postJson(
+                    'oly_schedule',
+                    '/api/admin/telegram/olympiad',
+                    {
+                      action: 'update_schedule',
+                      title: olyTitle.trim(),
+                      nextScheduleLabel: olySchedule.trim(),
+                    },
+                    'Olimpiada nomi va jadvali saqlandi.',
+                  );
+                  setEditingOlympiad(false);
+                }}
+                className="w-full h-10 px-4 rounded-xl bg-[#0F62FE] hover:bg-[#0B53D6] text-white text-[12.5px] font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {busy === 'oly_schedule' ? 'Saqlanmoqda...' : 'Saqlash'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 3. Channel Quiz / Announcement / PNG Card Generator */}

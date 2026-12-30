@@ -172,11 +172,14 @@ export function registerTelegramAdminRoutes(app: Express): void {
       state.botConfig.autoCloseDate = sanitizeString(b.autoCloseDate, 20);
     }
     if (typeof b.discountCode === 'string') {
-      state.botConfig.discountCode =
-        sanitizeString(b.discountCode.toUpperCase().replace(/[^A-Z0-9_-]/g, ''), 24) || 'PMUSTOZ20';
+      state.botConfig.discountCode = sanitizeString(
+        b.discountCode.toUpperCase().replace(/[^A-Z0-9_-]/g, ''),
+        24,
+      );
     }
-    if (typeof b.discountPercent === 'number') {
-      state.botConfig.discountPercent = Math.max(5, Math.min(70, Math.floor(b.discountPercent)));
+    if (typeof b.discountPercent === 'number' && Number.isFinite(b.discountPercent)) {
+      const pct = Math.floor(b.discountPercent);
+      state.botConfig.discountPercent = pct <= 0 ? 0 : Math.max(5, Math.min(70, pct));
     }
     if (typeof b.dailyQuizTime === 'string' && /^\d{2}:\d{2}$/.test(b.dailyQuizTime.trim())) {
       state.botConfig.dailyQuizTime = b.dailyQuizTime.trim();

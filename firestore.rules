@@ -248,8 +248,11 @@ service cloud.firestore {
     }
 
     function isValidAdminRole(data) {
-      return hasExactKeys(data, ['uid', 'createdAt']) &&
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
         isValidId(data.uid) &&
+        (!('email' in data) || isStr(data.email, 0, 160)) &&
+        (!('grantedBy' in data) || isStr(data.grantedBy, 0, 160)) &&
         data.createdAt is timestamp;
     }
 

@@ -19,3 +19,7 @@ serviceAccountKey.json
 
 # Vercel local artifacts
 .vercel/
+
+# Runtime admin state data
+data/
+

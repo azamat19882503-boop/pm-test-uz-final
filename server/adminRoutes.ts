@@ -3,12 +3,15 @@ import type { Express, Request, Response } from 'express';
 import {
   callTelegramApi,
   computeOverview,
+  computePromoDiscount,
   createRateLimiter,
   generateAccessCode,
   generateWebReferenceId,
   getAdminIdList,
   getPaymentCardHolder,
   getPaymentCardNumber,
+  isGeneratedWebReferenceId,
+  isSystemCurrentlyClosed,
   isValidReceiptDataUrl,
   isValidSafeId,
   loadAdminState,
@@ -18,11 +21,15 @@ import {
   sanitizeString,
   schedulePersistAdminState,
   type ActivityEvent,
+  type AdminOperationalState,
   type ExamAttemptRecord,
+  type HomeworkAssignmentRecord,
+  type QuestionReportRecord,
   type SubPlan,
   type TelegramSubscriberRecord,
   type VisitorRecord,
 } from './shared.js';
+import { extractBearerToken, verifyFirebaseIdToken } from './firebaseToken.js';
 import {
   activateApprovedSubscription,
   rejectPendingSubscription,
@@ -37,7 +44,11 @@ import {
   getDefaultChannelUsername,
   getDefaultSubBotUsername,
 } from './platformConfig.js';
-import { requireAdminAuth, type AuthenticatedAdminRequest } from './adminAuth.js';
+import {
+  getEnvAdminEmails,
+  requireAdminAuth,
+  type AuthenticatedAdminRequest,
+} from './adminAuth.js';
 
 export function registerAdminRoutes(app: Express): void {
   app.use(
@@ -53,8 +64,28 @@ export function registerAdminRoutes(app: Express): void {
     ),
   );
   app.use(
+    '/api/subscriptions/validate-promo',
+    createRateLimiter(
+      15,
+      60_000,
+      'Juda ko‘p promo kod tekshirildi. Iltimos, 1 daqiqadan keyin qayta urinib ko‘ring.',
+    ),
+  );
+  app.use(
     '/api/admin/exam-attempt',
     createRateLimiter(20, 60_000, 'Juda ko‘p natija yuborildi. Iltimos, birozdan keyin qayta urinib ko‘ring.'),
+  );
+  app.use(
+    '/api/reports',
+    createRateLimiter(30, 60_000, 'Juda ko‘p xabar so‘rovi yuborildi. Birozdan keyin qayta urinib ko‘ring.'),
+  );
+  app.use(
+    '/api/lms/assignments',
+    createRateLimiter(60, 60_000, 'Juda ko‘p so‘rov yuborildi. Birozdan keyin qayta urinib ko‘ring.'),
+  );
+  app.use(
+    '/api/olympiad',
+    createRateLimiter(60, 60_000, 'Juda ko‘p so‘rov yuborildi. Birozdan keyin qayta urinib ko‘ring.'),
   );
 
   // Anonymous traffic & visitor action tracker
@@ -145,11 +176,15 @@ export function registerAdminRoutes(app: Express): void {
     if (!adminUser) {
       return res.status(401).json({ ok: false, isAdmin: false });
     }
+    const source = req.adminRoleSource || 'primary';
     return res.json({
       ok: true,
       isAdmin: true,
       uid: adminUser.uid,
       email: adminUser.email,
+      source,
+      firestoreAdminReady: source !== 'env',
+      envAdminEmails: getEnvAdminEmails(),
     });
   });
 
@@ -225,19 +260,49 @@ export function registerAdminRoutes(app: Express): void {
   // Subscriptions: Public config & receipt submission + Admin management
   app.get('/api/subscriptions/config', (_req: Request, res: Response) => {
     const state = loadAdminState();
+    const effectiveClosed = isSystemCurrentlyClosed(state.botConfig);
+    const hasPromo = Boolean(
+      (state.botConfig.discountCode || '').trim() && (state.botConfig.discountPercent || 0) > 0,
+    );
     return res.json({
       subBotUsername: state.botConfig.subBotUsername || getDefaultSubBotUsername(),
       botUsername: state.botConfig.botUsername || getDefaultBotUsername(),
       channelUsername: state.botConfig.channelUsername || getDefaultChannelUsername(),
       cardNumber: getPaymentCardNumber(state),
       cardHolder: getPaymentCardHolder(state),
-      discountCode: state.botConfig.discountCode || '',
-      discountPercent: state.botConfig.discountPercent || 0,
+      systemClosed: effectiveClosed,
+      manualSystemClosed: Boolean(state.botConfig.systemClosed),
+      autoCloseDate: state.botConfig.autoCloseDate || '',
+      discountAvailable: hasPromo,
       plans: (['30d', '90d', '180d'] as SubPlan[]).map((id) => ({
         id,
         days: PLAN_DAYS[id],
         priceUzs: PLAN_PRICES[id],
       })),
+    });
+  });
+
+  app.post('/api/subscriptions/validate-promo', (req: Request, res: Response) => {
+    const rawPlan = String(req.body?.plan || '90d');
+    if (!['1d', '30d', '90d', '180d', '365d'].includes(rawPlan)) {
+      return res.status(400).json({ valid: false, error: 'Noto‘g‘ri tarif tanlandi.' });
+    }
+    const plan = rawPlan as SubPlan;
+    const rawCode = sanitizeString(req.body?.code, 32);
+    if (!rawCode) {
+      return res.status(400).json({ valid: false, error: 'Promo kodni kiriting.' });
+    }
+    const state = loadAdminState();
+    const result = computePromoDiscount(PLAN_PRICES[plan], rawCode, state.botConfig);
+    if (!result.valid) {
+      return res.status(400).json({
+        valid: false,
+        error: 'Promo kod noto‘g‘ri yoki faol emas.',
+      });
+    }
+    return res.json({
+      ok: true,
+      ...result,
     });
   });
 
@@ -275,17 +340,52 @@ export function registerAdminRoutes(app: Express): void {
       });
     }
 
+    // Authenticate optional Firebase Bearer token so siteUserId cannot be spoofed
+    let verifiedSiteUserId = '';
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer) {
+      const verified = await verifyFirebaseIdToken(bearer);
+      if (!verified) {
+        return res.status(401).json({
+          error: 'Sessiya muddati tugagan yoki noto‘g‘ri. Akkauntingizga qaytadan kiring va qayta urinib ko‘ring.',
+        });
+      }
+      verifiedSiteUserId = verified.uid;
+    }
+
     const state = loadAdminState();
+    const rawPromoCode = sanitizeString(req.body?.promoCode, 32);
+    const promo = rawPromoCode
+      ? computePromoDiscount(PLAN_PRICES[plan], rawPromoCode, state.botConfig)
+      : null;
+    if (rawPromoCode && (!promo || !promo.valid)) {
+      return res.status(400).json({
+        error: 'Kiritilgan promo kod noto‘g‘ri. Tekshirib qayta urinib ko‘ring yoki bo‘sh qoldiring.',
+      });
+    }
+    const finalAmountUzs = promo && promo.valid ? promo.finalAmountUzs : PLAN_PRICES[plan];
+    const promoSuffix =
+      promo && promo.valid ? ` · Promo: ${promo.code} (-${promo.percent}%)` : '';
+
     const matchedExisting = /^\d{5,20}$/.test(rawTgId) ? state.subscribers[rawTgId] : undefined;
     const canReuseId =
       /^\d{5,20}$/.test(rawTgId) &&
-      (!matchedExisting || (matchedExisting.status !== 'active' && matchedExisting.status !== 'blocked'));
+      !isGeneratedWebReferenceId(rawTgId) &&
+      (!matchedExisting ||
+        (matchedExisting.status !== 'active' &&
+          matchedExisting.status !== 'blocked' &&
+          (!matchedExisting.siteUserId || matchedExisting.siteUserId === verifiedSiteUserId)));
     const referenceId = canReuseId ? rawTgId : generateWebReferenceId();
     const now = Date.now();
     const existing = state.subscribers[referenceId];
+    const effectiveSiteUserId = verifiedSiteUserId || existing?.siteUserId || undefined;
     const effectiveContact =
       contact ||
       (!canReuseId && /^\d{5,20}$/.test(rawTgId) ? `TG ID: ${rawTgId}` : existing?.contact || '');
+    const effectiveNote = `${
+      note ||
+      `Sayt orqali chek yuborildi (${PLAN_DAYS[plan] || ''} kunlik)${effectiveContact ? ` · Aloqa: ${effectiveContact}` : ''}`
+    }${promoSuffix}`.slice(0, 320);
 
     const record: TelegramSubscriberRecord = {
       telegramId: referenceId,
@@ -293,19 +393,18 @@ export function registerAdminRoutes(app: Express): void {
       username: username || existing?.username || '',
       plan,
       status: 'pending',
-      amountUzs: PLAN_PRICES[plan],
+      amountUzs: finalAmountUzs,
       createdAt: existing?.createdAt || now,
       updatedAt: now,
       expiresAt: existing?.expiresAt ?? null,
       accessCode: existing?.accessCode || '',
       deviceLabel: existing?.deviceLabel || '',
-      receiptNote:
-        note ||
-        `Sayt orqali chek yuborildi (${PLAN_DAYS[plan] || ''} kunlik)${effectiveContact ? ` · Aloqa: ${effectiveContact}` : ''}`,
+      receiptNote: effectiveNote,
       receiptFileId: existing?.receiptFileId,
       receiptImageDataUrl: receiptImageDataUrl || existing?.receiptImageDataUrl,
       source: 'web',
       contact: effectiveContact,
+      siteUserId: effectiveSiteUserId,
       discountEligible: false,
     };
 
@@ -316,27 +415,111 @@ export function registerAdminRoutes(app: Express): void {
     const delivery = await forwardWebReceiptToSubBot({
       state,
       referenceId,
+      siteUserId: effectiveSiteUserId,
       fullName,
       username,
       contact: effectiveContact,
       plan,
-      amountUzs: PLAN_PRICES[plan],
-      note,
+      amountUzs: finalAmountUzs,
+      note: effectiveNote,
       receiptImageDataUrl,
     });
 
     return res.json({
       ok: true,
       referenceId,
+      linkedAccount: Boolean(effectiveSiteUserId),
       status: record.status,
       plan: record.plan,
       amountUzs: record.amountUzs,
+      promoApplied: promo && promo.valid ? promo : null,
       days: PLAN_DAYS[plan],
       createdAt: now,
       deliveredAdmins: delivery.deliveredAdmins,
       usedSeparateSubBot: delivery.usedSeparateSubBot,
     });
   });
+
+  const findLinkedApprovalKeys = (
+    state: AdminOperationalState,
+    sub: TelegramSubscriberRecord,
+    tgId: string,
+  ): string[] => {
+    const keys = new Set<string>();
+    if (sub.siteUserId) keys.add(sub.siteUserId);
+    for (const link of Object.values(state.telegramLinks)) {
+      if (link.telegramChatId === tgId && link.userId) {
+        keys.add(link.userId);
+      }
+    }
+    if (state.pendingApprovals[tgId]) keys.add(tgId);
+    return Array.from(keys);
+  };
+
+  const getRealTelegramChatId = (
+    state: AdminOperationalState,
+    sub: TelegramSubscriberRecord,
+    tgId: string,
+    fallbackChatId?: string,
+  ): string => {
+    const candidates = [
+      sub.source !== 'web' ? tgId : '',
+      fallbackChatId || '',
+      sub.siteUserId ? state.telegramLinks[sub.siteUserId]?.telegramChatId || '' : '',
+      sub.siteUserId ? state.pendingApprovals[sub.siteUserId]?.telegramChatId || '' : '',
+    ];
+    for (const raw of candidates) {
+      const clean = String(raw || '').replace(/[^\d]/g, '');
+      if (/^\d{5,20}$/.test(clean) && !isGeneratedWebReferenceId(clean)) {
+        return clean;
+      }
+    }
+    return '';
+  };
+
+  const syncApprovalStateForSubscriber = (
+    state: AdminOperationalState,
+    sub: TelegramSubscriberRecord,
+    tgId: string,
+    mode: 'approved' | 'blocked' | 'rejected',
+    now: number,
+  ): string => {
+    const keys = findLinkedApprovalKeys(state, sub, tgId);
+    if (keys.length === 0) return '';
+
+    const paidPlan: '30d' | '90d' | '180d' | '365d' =
+      sub.plan === '90d' || sub.plan === '180d' || sub.plan === '365d' ? sub.plan : '30d';
+    const paidDays: 30 | 90 | 180 | 365 =
+      sub.plan === '365d' ? 365 : sub.plan === '180d' ? 180 : sub.plan === '90d' ? 90 : 30;
+    const activeNotExpired = Boolean(
+      sub.status === 'active' && (sub.expiresAt === null || sub.expiresAt > now),
+    );
+
+    for (const userId of keys) {
+      const prevAppr = state.pendingApprovals[userId];
+      const realTgId = getRealTelegramChatId(state, sub, tgId, prevAppr?.telegramChatId);
+      const isDenied = mode === 'blocked' || mode === 'rejected';
+      state.pendingApprovals[userId] = {
+        userId,
+        telegramChatId: realTgId,
+        fullName: prevAppr?.fullName || sub.fullName,
+        username: prevAppr?.username || sub.username,
+        plan: prevAppr?.plan || paidPlan,
+        days: prevAppr?.days || paidDays,
+        amountUzs: prevAppr?.amountUzs || sub.amountUzs || PLAN_PRICES[paidPlan],
+        status: isDenied ? 'rejected' : 'approved',
+        isPremium: isDenied ? false : activeNotExpired,
+        subscriptionEndDate: isDenied ? null : activeNotExpired ? sub.expiresAt : null,
+        receiptFileId: prevAppr?.receiptFileId || sub.receiptFileId,
+        receiptNote: prevAppr?.receiptNote || sub.receiptNote,
+        approvedAt: now,
+        approvedBy: mode === 'blocked' ? 'admin_panel_block' : 'admin_panel',
+        createdAt: prevAppr?.createdAt || sub.createdAt || now,
+        updatedAt: now,
+      };
+    }
+    return keys[0];
+  };
 
   app.post('/api/admin/subscribers/activate', requireAdminAuth, async (req: Request, res: Response) => {
     const telegramId = sanitizeString(req.body?.telegramId, 24).replace(/[^\d]/g, '');
@@ -380,20 +563,12 @@ export function registerAdminRoutes(app: Express): void {
       discountEligible: false,
     };
     state.subscribers[telegramId] = record;
-    if (existing?.siteUserId && state.pendingApprovals[existing.siteUserId]) {
-      const appr = state.pendingApprovals[existing.siteUserId];
-      appr.status = 'approved';
-      appr.isPremium = true;
-      appr.subscriptionEndDate = expiresAt;
-      appr.approvedAt = now;
-      appr.approvedBy = 'admin_panel';
-      appr.updatedAt = now;
-    }
+    syncApprovalStateForSubscriber(state, record, telegramId, 'approved', now);
     schedulePersistAdminState();
 
-    // Notify user via Telegram sub bot if configured (only for real Telegram IDs, not web-generated 9xxxxxxxxxxxxx IDs)
+    // Notify user via Telegram sub bot if configured (only for real Telegram IDs, not web-generated IDs)
     const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
-    if (subToken && existing?.source !== 'web') {
+    if (subToken && existing?.source !== 'web' && !isGeneratedWebReferenceId(telegramId)) {
       const planLabel =
         plan === '1d'
           ? '1 kunlik'
@@ -417,7 +592,8 @@ export function registerAdminRoutes(app: Express): void {
       }).catch(() => undefined);
     }
 
-    return res.json({ ok: true, subscriber: record });
+    const linkedUserId = findLinkedApprovalKeys(state, record, telegramId)[0] || '';
+    return res.json({ ok: true, subscriber: record, linkedUserId });
   });
 
   app.post('/api/admin/subscribers/:tgId/extend', requireAdminAuth, (req: Request, res: Response) => {
@@ -431,8 +607,9 @@ export function registerAdminRoutes(app: Express): void {
     sub.expiresAt = base + days * 24 * 60 * 60 * 1000;
     sub.status = 'active';
     sub.updatedAt = now;
+    const linkedUserId = syncApprovalStateForSubscriber(state, sub, tgId, 'approved', now);
     schedulePersistAdminState();
-    return res.json({ ok: true, subscriber: sub });
+    return res.json({ ok: true, subscriber: sub, linkedUserId });
   });
 
   app.post('/api/admin/subscribers/:tgId/code', requireAdminAuth, (req: Request, res: Response) => {
@@ -451,10 +628,18 @@ export function registerAdminRoutes(app: Express): void {
     const state = loadAdminState();
     const sub = state.subscribers[tgId];
     if (!sub) return res.status(404).json({ error: 'Obunachi topilmadi.' });
+    const now = Date.now();
     sub.status = sub.status === 'blocked' ? 'active' : 'blocked';
-    sub.updatedAt = Date.now();
+    sub.updatedAt = now;
+    const linkedUserId = syncApprovalStateForSubscriber(
+      state,
+      sub,
+      tgId,
+      sub.status === 'blocked' ? 'blocked' : 'approved',
+      now,
+    );
     schedulePersistAdminState();
-    return res.json({ ok: true, subscriber: sub });
+    return res.json({ ok: true, subscriber: sub, linkedUserId });
   });
 
   app.post('/api/admin/subscribers/:tgId/disconnect', requireAdminAuth, (req: Request, res: Response) => {
@@ -468,20 +653,177 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: sub });
   });
 
-  app.post('/api/admin/subscribers/:tgId/reject', requireAdminAuth, (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/reject', requireAdminAuth, async (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const state = loadAdminState();
     const sub = state.subscribers[tgId];
     if (!sub) return res.status(404).json({ error: 'Obunachi topilmadi.' });
+    const now = Date.now();
     sub.status = 'expired';
-    sub.updatedAt = Date.now();
-    if (sub.siteUserId && state.pendingApprovals[sub.siteUserId]) {
-      state.pendingApprovals[sub.siteUserId].status = 'rejected';
-      state.pendingApprovals[sub.siteUserId].isPremium = false;
-      state.pendingApprovals[sub.siteUserId].updatedAt = Date.now();
+    sub.updatedAt = now;
+    const linkedUserId = syncApprovalStateForSubscriber(state, sub, tgId, 'rejected', now);
+    schedulePersistAdminState();
+
+    const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const notifyTgId = getRealTelegramChatId(state, sub, tgId);
+    let notifiedTelegram = false;
+    if (subToken && notifyTgId) {
+      const sendRes = await callTelegramApi(subToken, 'sendMessage', {
+        chat_id: notifyTgId,
+        text: 'Kechirasiz, yuborilgan to‘lov chekini tasdiqlab bo‘lmadi. Iltimos, aniqroq skrinshot yuboring yoki administrator bilan bog‘laning.',
+      }).catch(() => ({ ok: false }));
+      notifiedTelegram = Boolean(sendRes.ok);
+    }
+
+    return res.json({ ok: true, subscriber: sub, linkedUserId, notifiedTelegram });
+  });
+
+  // LMS Homework Assignments (Public read + student completion, Admin CRUD)
+  const toPublicAssignment = (item: HomeworkAssignmentRecord) => ({
+    id: item.id,
+    title: item.title,
+    groupName: item.groupName,
+    subject: item.subject,
+    questionCount: item.questionCount,
+    dueDate: item.dueDate,
+    note: item.note,
+    completedCount: item.completedCount,
+    totalStudents: item.totalStudents,
+    createdAt: item.createdAt,
+  });
+
+  app.get('/api/lms/assignments', (_req: Request, res: Response) => {
+    const state = loadAdminState();
+    const list = (state.assignments || [])
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(toPublicAssignment);
+    return res.json({ ok: true, assignments: list });
+  });
+
+  app.post('/api/lms/assignments/:id/complete', async (req: Request, res: Response) => {
+    const id = sanitizeString(req.params.id, 64);
+    if (!isValidSafeId(id)) {
+      return res.status(400).json({ error: 'Vazifa ID noto‘g‘ri.' });
+    }
+    const state = loadAdminState();
+    const item = (state.assignments || []).find((a) => a.id === id);
+    if (!item) {
+      return res.status(404).json({ error: 'Uyga vazifa topilmadi.' });
+    }
+
+    let actorKey = '';
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer) {
+      const verified = await verifyFirebaseIdToken(bearer);
+      if (verified) actorKey = `u_${verified.uid}`;
+    }
+    if (!actorKey) {
+      const rawVisitor = sanitizeString(req.body?.visitorId, 48).replace(/[^A-Za-z0-9_-]/g, '');
+      if (rawVisitor.length >= 4) actorKey = `v_${rawVisitor}`;
+    }
+
+    const completedBy = Array.isArray(item.completedBy) ? item.completedBy : [];
+    const alreadyDone = Boolean(actorKey && completedBy.includes(actorKey));
+    if (!alreadyDone) {
+      if (actorKey && completedBy.length < 500) {
+        completedBy.push(actorKey);
+        item.completedBy = completedBy;
+      }
+      item.completedCount = Math.min(item.totalStudents, item.completedCount + 1);
+      schedulePersistAdminState();
+    }
+    return res.json({ ok: true, alreadyCompleted: alreadyDone, assignment: toPublicAssignment(item) });
+  });
+
+  app.post('/api/admin/lms/assignments', requireAdminAuth, (req: Request, res: Response) => {
+    const title = sanitizeString(req.body?.title, 140);
+    if (title.length < 2) {
+      return res.status(400).json({ error: 'Vazifa nomini kiriting (kamida 2 ta belgi).' });
+    }
+    const groupName = sanitizeString(req.body?.groupName, 80) || 'Umumiy guruh';
+    const rawSubject = String(req.body?.subject || 'aralash');
+    const subject: HomeworkAssignmentRecord['subject'] =
+      rawSubject === 'matematika' || rawSubject === 'mantiq' || rawSubject === 'ingliz_tili'
+        ? rawSubject
+        : 'aralash';
+    const questionCount = Math.max(5, Math.min(60, Math.floor(Number(req.body?.questionCount) || 15)));
+    const totalStudents = Math.max(1, Math.min(100, Math.floor(Number(req.body?.totalStudents) || 12)));
+    const rawDue = sanitizeString(req.body?.dueDate, 16);
+    const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDue) ? rawDue : '';
+    const note = sanitizeString(req.body?.note, 400);
+
+    const state = loadAdminState();
+    const record: HomeworkAssignmentRecord = {
+      id: `hw_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      title,
+      groupName,
+      subject,
+      questionCount,
+      dueDate,
+      note,
+      completedCount: 0,
+      totalStudents,
+      completedBy: [],
+      createdAt: Date.now(),
+    };
+    state.assignments = [record, ...(state.assignments || [])].slice(0, 100);
+    schedulePersistAdminState();
+    return res.json({ ok: true, assignment: toPublicAssignment(record) });
+  });
+
+  app.patch('/api/admin/lms/assignments/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = sanitizeString(req.params.id, 64);
+    if (!isValidSafeId(id)) {
+      return res.status(400).json({ error: 'Vazifa ID noto‘g‘ri.' });
+    }
+    const state = loadAdminState();
+    const item = (state.assignments || []).find((a) => a.id === id);
+    if (!item) {
+      return res.status(404).json({ error: 'Uyga vazifa topilmadi.' });
+    }
+    if (typeof req.body?.completedCount === 'number' && Number.isFinite(req.body.completedCount)) {
+      item.completedCount = Math.max(0, Math.min(item.totalStudents, Math.floor(req.body.completedCount)));
     }
     schedulePersistAdminState();
-    return res.json({ ok: true, subscriber: sub });
+    return res.json({ ok: true, assignment: toPublicAssignment(item) });
+  });
+
+  app.delete('/api/admin/lms/assignments/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = sanitizeString(req.params.id, 64);
+    if (!isValidSafeId(id)) {
+      return res.status(400).json({ error: 'Vazifa ID noto‘g‘ri.' });
+    }
+    const state = loadAdminState();
+    const prevLen = (state.assignments || []).length;
+    state.assignments = (state.assignments || []).filter((a) => a.id !== id);
+    if (state.assignments.length !== prevLen) {
+      schedulePersistAdminState();
+    }
+    return res.json({ ok: true, deleted: prevLen - state.assignments.length });
+  });
+
+  // Public weekly olympiad state (status, title, schedule, published Top-10)
+  app.get('/api/olympiad', (_req: Request, res: Response) => {
+    const state = loadAdminState();
+    const oly = state.olympiad;
+    return res.json({
+      ok: true,
+      olympiad: {
+        isOpen: Boolean(oly?.isOpen),
+        title: oly?.title || 'Respublika PM Olimpiadasi',
+        nextScheduleLabel: oly?.nextScheduleLabel || 'Yakshanba 20:00–21:00',
+        lastPublishedAt: oly?.lastPublishedAt || null,
+        topParticipants: Array.isArray(oly?.topParticipants)
+          ? oly.topParticipants.slice(0, 10).map((p) => ({
+              name: String(p?.name || '').slice(0, 80),
+              scorePercent: Math.max(0, Math.min(100, Number(p?.scorePercent) || 0)),
+              correct: Math.max(0, Math.floor(Number(p?.correct) || 0)),
+              total: Math.max(0, Math.floor(Number(p?.total) || 0)),
+            }))
+          : [],
+      },
+    });
   });
 
   // Telegram-linked site subscription approval requests (1-click in Admin Panel)
@@ -514,5 +856,288 @@ export function registerAdminRoutes(app: Express): void {
       return res.status(404).json({ error: 'Tasdiqlash so‘rovi topilmadi.' });
     }
     return res.json({ ok: true, approval: updated });
+  });
+
+  // Question Error Reports (accessible to guests, Telegram-only, and Firebase users)
+  const isValidRealTelegramId = (raw: unknown): string => {
+    const clean = String(raw || '').replace(/[^\d]/g, '');
+    return /^\d{5,20}$/.test(clean) && !isGeneratedWebReferenceId(clean) ? clean : '';
+  };
+
+  const toPublicReport = (r: QuestionReportRecord) => ({
+    id: r.id,
+    questionId: r.questionId,
+    questionPrompt: r.questionPrompt,
+    subject: r.subject,
+    reason: r.reason,
+    note: r.note,
+    reporterUid: r.reporterUid,
+    reporterName: r.reporterName,
+    reporterTelegramId: r.reporterTelegramId || '',
+    status: r.status,
+    adminNote: r.adminNote || '',
+    resolvedAt: r.resolvedAt ?? null,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    source: 'server' as const,
+  });
+
+  app.post('/api/reports', async (req: Request, res: Response) => {
+    const questionId = sanitizeString(req.body?.questionId, 80);
+    const questionPrompt = sanitizeString(req.body?.questionPrompt, 600);
+    if (!questionId || questionPrompt.length < 3) {
+      return res.status(400).json({ error: 'Savol ma’lumotlari to‘liq emas.' });
+    }
+
+    const rawSubject = String(req.body?.subject || '');
+    const subject: QuestionReportRecord['subject'] =
+      rawSubject === 'matematika' || rawSubject === 'mantiq' || rawSubject === 'ingliz_tili'
+        ? rawSubject
+        : 'matematika';
+    const rawReason = String(req.body?.reason || 'other');
+    const reason: QuestionReportRecord['reason'] =
+      rawReason === 'wrong_answer' ||
+      rawReason === 'typo' ||
+      rawReason === 'unclear' ||
+      rawReason === 'duplicate'
+        ? rawReason
+        : 'other';
+    const note = sanitizeString(req.body?.note, 400);
+
+    const rawId = sanitizeString(req.body?.id, 64);
+    const reportId =
+      rawId && isValidSafeId(rawId)
+        ? rawId
+        : `rep_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+
+    const rawVisitor = sanitizeString(req.body?.visitorId, 48).replace(/[^A-Za-z0-9_-]/g, '');
+    const visitorId = rawVisitor.length >= 6 ? rawVisitor : '';
+
+    const state = loadAdminState();
+    let reporterUid = 'guest_local';
+    let reporterName = sanitizeString(req.body?.reporterName, 80) || 'Mehmon o‘quvchi';
+    let reporterTelegramId = isValidRealTelegramId(req.body?.telegramId);
+
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer) {
+      const verified = await verifyFirebaseIdToken(bearer);
+      if (verified) {
+        reporterUid = verified.uid;
+        if (!req.body?.reporterName && verified.email) {
+          reporterName = verified.email.split('@')[0].slice(0, 60);
+        }
+        const linkedTg = state.telegramLinks[verified.uid]?.telegramChatId;
+        if (!reporterTelegramId && linkedTg) {
+          reporterTelegramId = isValidRealTelegramId(linkedTg);
+        }
+      }
+    }
+
+    if (reporterUid === 'guest_local') {
+      if (reporterTelegramId) {
+        reporterUid = `tg_${reporterTelegramId}`;
+        if (reporterName === 'Mehmon o‘quvchi') {
+          const subName = state.subscribers[reporterTelegramId]?.fullName;
+          reporterName = subName || `Telegram foydalanuvchi ${reporterTelegramId.slice(-4)}`;
+        }
+      } else if (visitorId) {
+        reporterUid = `visitor_${visitorId}`;
+      }
+    }
+
+    const now = Date.now();
+    const list = Array.isArray(state.questionReports) ? state.questionReports : [];
+    const existing = list.find((item) => item.id === reportId);
+    if (existing) {
+      if (reporterTelegramId && !existing.reporterTelegramId) {
+        existing.reporterTelegramId = reporterTelegramId;
+        existing.updatedAt = now;
+        schedulePersistAdminState();
+      }
+      return res.json({ ok: true, duplicate: true, report: toPublicReport(existing) });
+    }
+
+    const record: QuestionReportRecord = {
+      id: reportId,
+      questionId,
+      questionPrompt,
+      subject,
+      reason,
+      note,
+      reporterUid,
+      reporterName,
+      reporterTelegramId: reporterTelegramId || undefined,
+      visitorId: visitorId || undefined,
+      status: 'open',
+      adminNote: '',
+      resolvedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    state.questionReports = [record, ...list].slice(0, 300);
+    schedulePersistAdminState();
+    return res.json({ ok: true, report: toPublicReport(record) });
+  });
+
+  app.get('/api/reports/mine', async (req: Request, res: Response) => {
+    let verifiedUid = '';
+    const bearer = extractBearerToken(req.headers.authorization);
+    if (bearer) {
+      const verified = await verifyFirebaseIdToken(bearer);
+      if (verified) verifiedUid = verified.uid;
+    }
+
+    const tgId = isValidRealTelegramId(req.query?.telegramId);
+    const rawVisitor = sanitizeString(req.query?.visitorId, 48).replace(/[^A-Za-z0-9_-]/g, '');
+    const visitorId = rawVisitor.length >= 6 ? rawVisitor : '';
+
+    if (!verifiedUid && !tgId && !visitorId) {
+      return res.json({ ok: true, reports: [] });
+    }
+
+    const state = loadAdminState();
+    const list = Array.isArray(state.questionReports) ? state.questionReports : [];
+    const matched = list
+      .filter((r) => {
+        if (verifiedUid && r.reporterUid === verifiedUid) return true;
+        if (tgId && (r.reporterTelegramId === tgId || r.reporterUid === `tg_${tgId}`)) return true;
+        if (visitorId && (r.visitorId === visitorId || r.reporterUid === `visitor_${visitorId}`)) return true;
+        return false;
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 30)
+      .map(toPublicReport);
+
+    return res.json({ ok: true, reports: matched });
+  });
+
+  app.get('/api/admin/reports', requireAdminAuth, (_req: Request, res: Response) => {
+    const state = loadAdminState();
+    const list = (Array.isArray(state.questionReports) ? state.questionReports : [])
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(toPublicReport);
+    return res.json({ ok: true, reports: list });
+  });
+
+  app.patch('/api/admin/reports/:id', requireAdminAuth, async (req: Request, res: Response) => {
+    const id = sanitizeString(req.params.id, 64);
+    if (!isValidSafeId(id)) {
+      return res.status(400).json({ error: 'Xabar ID noto‘g‘ri.' });
+    }
+    const rawStatus = String(req.body?.status || '');
+    if (rawStatus !== 'open' && rawStatus !== 'resolved' && rawStatus !== 'dismissed') {
+      return res.status(400).json({ error: 'Noto‘g‘ri holat qiymati.' });
+    }
+    const nextStatus = rawStatus as QuestionReportRecord['status'];
+    const adminNote =
+      typeof req.body?.adminNote === 'string' ? sanitizeString(req.body.adminNote, 300) : undefined;
+
+    const state = loadAdminState();
+    const list = Array.isArray(state.questionReports) ? state.questionReports : [];
+    let item = list.find((r) => r.id === id);
+    const now = Date.now();
+
+    if (!item) {
+      // Allow resolving/notifying Firestore-originated reports that were not yet mirrored to server
+      const fallbackQuestionId = sanitizeString(req.body?.questionId, 80);
+      const fallbackPrompt = sanitizeString(req.body?.questionPrompt, 600);
+      const fallbackUid = sanitizeString(req.body?.reporterUid, 128);
+      if (!fallbackQuestionId && !fallbackPrompt && !fallbackUid) {
+        return res.status(404).json({ error: 'Xato savol xabari topilmadi.' });
+      }
+      const rawSubject = String(req.body?.subject || '');
+      const subject: QuestionReportRecord['subject'] =
+        rawSubject === 'matematika' || rawSubject === 'mantiq' || rawSubject === 'ingliz_tili'
+          ? rawSubject
+          : 'matematika';
+      const rawReason = String(req.body?.reason || 'other');
+      const reason: QuestionReportRecord['reason'] =
+        rawReason === 'wrong_answer' ||
+        rawReason === 'typo' ||
+        rawReason === 'unclear' ||
+        rawReason === 'duplicate'
+          ? rawReason
+          : 'other';
+      const linkedTgFromUid =
+        fallbackUid && state.telegramLinks[fallbackUid]?.telegramChatId
+          ? isValidRealTelegramId(state.telegramLinks[fallbackUid].telegramChatId)
+          : '';
+      item = {
+        id,
+        questionId: fallbackQuestionId || 'unknown',
+        questionPrompt: fallbackPrompt || 'Savol',
+        subject,
+        reason,
+        note: sanitizeString(req.body?.note, 400),
+        reporterUid: fallbackUid || 'guest_local',
+        reporterName: sanitizeString(req.body?.reporterName, 80) || 'O‘quvchi',
+        reporterTelegramId: isValidRealTelegramId(req.body?.reporterTelegramId) || linkedTgFromUid || undefined,
+        status: 'open',
+        adminNote: '',
+        resolvedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.questionReports = [item, ...list].slice(0, 300);
+    }
+
+    const prevStatus = item.status;
+    item.status = nextStatus;
+    if (adminNote !== undefined) item.adminNote = adminNote;
+    item.resolvedAt = nextStatus === 'open' ? null : now;
+    item.updatedAt = now;
+    schedulePersistAdminState();
+
+    // Notify reporter via Telegram if linked and status moved to resolved/dismissed
+    let notifiedTelegram = false;
+    const realTgId =
+      isValidRealTelegramId(item.reporterTelegramId) ||
+      (item.reporterUid.startsWith('tg_') ? isValidRealTelegramId(item.reporterUid.slice(3)) : '') ||
+      (state.telegramLinks[item.reporterUid]?.telegramChatId
+        ? isValidRealTelegramId(state.telegramLinks[item.reporterUid].telegramChatId)
+        : '');
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim();
+    if (
+      botToken &&
+      realTgId &&
+      prevStatus !== nextStatus &&
+      (nextStatus === 'resolved' || nextStatus === 'dismissed')
+    ) {
+      const shortPrompt = item.questionPrompt.slice(0, 120);
+      const header =
+        nextStatus === 'resolved'
+          ? '✅ Xato haqidagi xabaringiz ko‘rib chiqildi va hal qilindi!'
+          : 'ℹ️ Xato haqidagi xabaringiz ko‘rib chiqildi.';
+      const lines = [header, `Savol: ${shortPrompt}${item.questionPrompt.length > 120 ? '...' : ''}`];
+      if (item.adminNote) {
+        lines.push(`Ustoz izohi: ${item.adminNote}`);
+      } else if (nextStatus === 'resolved') {
+        lines.push('Rahmat! Savol tekshirildi va kerakli tuzatish kiritildi.');
+      }
+      const sendRes = await callTelegramApi(botToken, 'sendMessage', {
+        chat_id: realTgId,
+        text: lines.join('\n'),
+      }).catch(() => ({ ok: false }));
+      notifiedTelegram = Boolean(sendRes.ok);
+    }
+
+    return res.json({ ok: true, report: toPublicReport(item), notifiedTelegram });
+  });
+
+  app.delete('/api/admin/reports/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const id = sanitizeString(req.params.id, 64);
+    if (!isValidSafeId(id)) {
+      return res.status(400).json({ error: 'Xabar ID noto‘g‘ri.' });
+    }
+    const state = loadAdminState();
+    const list = Array.isArray(state.questionReports) ? state.questionReports : [];
+    const next = list.filter((r) => r.id !== id);
+    if (next.length !== list.length) {
+      state.questionReports = next;
+      schedulePersistAdminState();
+    }
+    return res.json({ ok: true, deleted: list.length - next.length });
   });
 }

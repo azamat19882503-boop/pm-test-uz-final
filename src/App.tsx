@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Crown, Lock, LogIn } from 'lucide-react';
 import type { AppView, HomeTab } from './types.ts';
 import type { PresetFilter } from './lib/curriculum.ts';
 import { isUserSubscriptionActive, type PremiumFeatureInfo } from './lib/accessControl.ts';
 import { trackVisit } from './lib/adminTracker.ts';
+import { fetchWithTimeout, readJsonSafe } from './lib/http.ts';
 import type { SessionLaunchConfig } from './components/DailySessionView.tsx';
 import type { UnifiedExamMode } from './components/UnifiedExamHub.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -30,6 +32,36 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [globalSubModalOpen, setGlobalSubModalOpen] = useState(false);
   const [subModalFeature, setSubModalFeature] = useState<PremiumFeatureInfo | null>(null);
+  const [systemGate, setSystemGate] = useState<{
+    systemClosed: boolean;
+    autoCloseDate: string;
+  }>({ systemClosed: false, autoCloseDate: '' });
+
+  const loadSystemGate = useCallback(() => {
+    fetchWithTimeout('/api/subscriptions/config', {}, 10_000)
+      .then((res) => (res.ok ? readJsonSafe<Record<string, unknown>>(res) : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const autoCloseDate = typeof data.autoCloseDate === 'string' ? data.autoCloseDate : '';
+        const autoCloseReached = Boolean(
+          autoCloseDate &&
+            /^\d{4}-\d{2}-\d{2}$/.test(autoCloseDate) &&
+            Date.now() >= Date.parse(`${autoCloseDate}T00:00:00+05:00`),
+        );
+        setSystemGate({
+          systemClosed: Boolean(data.systemClosed) || autoCloseReached,
+          autoCloseDate,
+        });
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    loadSystemGate();
+    const onConfigUpdated = () => loadSystemGate();
+    window.addEventListener('pm-system-config-updated', onConfigUpdated);
+    return () => window.removeEventListener('pm-system-config-updated', onConfigUpdated);
+  }, [loadSystemGate]);
 
   const questionsData = useQuestionsData();
 
@@ -174,6 +206,19 @@ export default function App() {
   const isSubscriptionActive =
     isUserSubscriptionActive(progress.displayedUserProfile) || authState.isAdminUnlocked;
 
+  const isClosedForUser =
+    systemGate.systemClosed && !isSubscriptionActive && !authState.isAdmin && !authState.showAdminUi;
+
+  const isProtectedClosedView =
+    isClosedForUser &&
+    (activeView === 'session' ||
+      activeView === 'skilltree' ||
+      activeView === 'analytics' ||
+      activeView === 'arena' ||
+      activeView === 'ranking' ||
+      activeView === 'trainers' ||
+      (activeView === 'home' && homeTab === 'student'));
+
   const publishedQuestionsCount = useMemo(
     () => questionsData.questions.filter((q) => q.status === 'published').length,
     [questionsData.questions],
@@ -230,25 +275,97 @@ export default function App() {
         )}
 
         <main className="flex-1">
-          {(activeView === 'session' || activeView === 'trainers') && !projectorMode && (
-            <SessionHubTabs
-              activeView={activeView}
-              sessionSubMode={sessionSubMode}
-              onLaunchPractice={launchSession}
-              onSelectExam={() => {
-                setSessionSubMode('exam');
-                setSessionLaunch(null);
-                setActiveView('session');
-              }}
-              onSelectTrainers={() => setActiveView('trainers')}
-            />
+          {isClosedForUser && !isProtectedClosedView && !projectorMode && (
+            <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+              <div className="rounded-2xl border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 text-xs sm:text-sm text-[#92400E]">
+                  <Lock className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
+                  <span>
+                    <strong>Platforma yopiq rejimda</strong>
+                    {systemGate.autoCloseDate ? ` (${systemGate.autoCloseDate} sanasidan)` : ''}. Test va mashqlardan foydalanish uchun faol obuna talab etiladi.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openSubscriptionModal()}
+                  className="px-3.5 py-2 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>Obunani faollashtirish</span>
+                </button>
+              </div>
+            </div>
           )}
 
-          {(activeView === 'analytics' || activeView === 'parent') && (
-            <AnalyticsParentHubTabs activeView={activeView} onNavigate={setActiveView} />
-          )}
+          {isProtectedClosedView ? (
+            <section className="max-w-[760px] mx-auto px-4 sm:px-6 py-16">
+              <div className="rounded-3xl border border-[#FDE68A] bg-white p-7 sm:p-10 text-center shadow-[0_24px_48px_-24px_rgba(15,33,64,0.22)] space-y-5">
+                <div className="w-16 h-16 rounded-2xl bg-[#FEF3C7] border border-[#FDE68A] text-[#D97706] flex items-center justify-center mx-auto">
+                  <Lock className="w-8 h-8" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#0F2140]">
+                    Platforma yopiq rejimda
+                  </h2>
+                  <p className="text-sm sm:text-base text-[#425470] leading-relaxed max-w-lg mx-auto">
+                    {systemGate.autoCloseDate
+                      ? `${systemGate.autoCloseDate} sanasidan boshlab platformaga kirish faqat faol PRO obunachilar uchun ochiq.`
+                      : 'Hozirda testlar, mavzular xaritasi va sinov imtihonlaridan foydalanish uchun faol PRO obuna talab etiladi.'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openSubscriptionModal()}
+                    className="btn-primary-soft h-12 px-6 rounded-2xl text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Crown className="w-4 h-4" />
+                    <span>Obunani faollashtirish</span>
+                  </button>
+                  {!authState.authUser && !authState.telegramSession && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        authState.setAuthBannerError('');
+                        setAuthModalOpen(true);
+                      }}
+                      className="h-12 px-5 rounded-2xl border border-[#CBD5E1] bg-white hover:bg-[#F8FAFD] text-sm font-bold text-[#0F2140] inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>Akkauntga kirish</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectHomeTab('home')}
+                    className="h-12 px-5 rounded-2xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-sm font-bold text-[#334155] cursor-pointer"
+                  >
+                    Bosh sahifa
+                  </button>
+                </div>
+              </div>
+            </section>
+          ) : (
+            <>
+              {(activeView === 'session' || activeView === 'trainers') && !projectorMode && (
+                <SessionHubTabs
+                  activeView={activeView}
+                  sessionSubMode={sessionSubMode}
+                  onLaunchPractice={launchSession}
+                  onSelectExam={() => {
+                    setSessionSubMode('exam');
+                    setSessionLaunch(null);
+                    setActiveView('session');
+                  }}
+                  onSelectTrainers={() => setActiveView('trainers')}
+                />
+              )}
 
-          <AppMainRoutes
+              {(activeView === 'analytics' || activeView === 'parent') && (
+                <AnalyticsParentHubTabs activeView={activeView} onNavigate={setActiveView} />
+              )}
+
+              <AppMainRoutes
             activeView={activeView}
             homeTab={homeTab}
             onTabChange={handleSelectHomeTab}
@@ -316,6 +433,8 @@ export default function App() {
             onUpdateSubscription={adminHandlers.handleUpdateSubscription}
             onToggleLiveActivity={adminHandlers.handleToggleLiveActivity}
           />
+            </>
+          )}
         </main>
 
         {!projectorMode && (
