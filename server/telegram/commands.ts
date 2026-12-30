@@ -10,7 +10,11 @@ import {
   sanitizeString,
   schedulePersistAdminState,
 } from '../shared.js';
-import { approvePendingTelegramLogin, verifyTelegramWebhookSecret } from './authHelpers.js';
+import {
+  approvePendingTelegramLogin,
+  buildTelegramWebAppLaunchUrl,
+  verifyTelegramWebhookSecret,
+} from './authHelpers.js';
 import { handleApprovalCallbackQuery, handleUserTariffCallbackQuery } from './callbacks.js';
 import {
   handleReceiptPhotoMessage,
@@ -68,6 +72,7 @@ export async function handleTelegramSubWebhookUpdate(
         },
         subToken,
         state,
+        webAppUrl,
       );
       if (approvalHandled) return;
 
@@ -194,6 +199,12 @@ export async function handleTelegramSubWebhookUpdate(
 
         if (loginApproved) {
           const canOpenWebApp = hasActiveSub && Boolean(webAppUrl);
+          const launchUrl = canOpenWebApp
+            ? buildTelegramWebAppLaunchUrl(webAppUrl, tgId, currentSub?.expiresAt ?? null, {
+                proGrant: true,
+                displayName: fullName,
+              })
+            : webAppUrl;
           await callTelegramApi(subToken, 'sendMessage', {
             chat_id: tgId,
             text: canOpenWebApp
@@ -202,7 +213,7 @@ export async function handleTelegramSubWebhookUpdate(
             ...(canOpenWebApp
               ? {
                   reply_markup: {
-                    inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: webAppUrl } }]],
+                    inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: launchUrl } }]],
                   },
                 }
               : {}),
@@ -242,7 +253,12 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
   try {
     const cb = req.body?.callback_query;
     if (cb && cb.from?.id && cb.data) {
-      const approvalHandled = await handleApprovalCallbackQuery(cb, adminToken, state);
+      const approvalHandled = await handleApprovalCallbackQuery(
+        cb,
+        adminToken,
+        state,
+        resolvePublicOrigin(req),
+      );
       if (!approvalHandled) {
         await handleUserTariffCallbackQuery(cb, adminToken, state);
       }
@@ -346,9 +362,20 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
       if (!canShowWebApp) {
         await resetChatMenuButtonToDefault(adminToken, chatId);
       }
+      const launchUrl = canShowWebApp
+        ? buildTelegramWebAppLaunchUrl(
+            webAppUrl,
+            chatId,
+            state.subscribers[chatId]?.expiresAt ?? null,
+            {
+              proGrant: hasActiveSub,
+              displayName: fromName,
+            },
+          )
+        : webAppUrl;
       const replyMarkup = canShowWebApp
         ? {
-            inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: webAppUrl } }]],
+            inline_keyboard: [[{ text: '🚀 Testlarni boshlash', web_app: { url: launchUrl } }]],
           }
         : undefined;
       const welcomeText = loginApproved

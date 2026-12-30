@@ -494,6 +494,7 @@ export async function activateApprovedSubscription(
   days: PaidPlanDays,
   approvedBy: string,
   botToken: string,
+  webAppUrlOverride?: string,
 ): Promise<PendingApprovalRecord | null> {
   const appr = state.pendingApprovals[userId];
   const link = state.telegramLinks[userId];
@@ -586,7 +587,17 @@ export async function activateApprovedSubscription(
   flushPersistAdminState();
 
   if (botToken && tgId) {
-    const targetUrl = buildTelegramWebAppLaunchUrl(resolveWebAppUrl(), tgId, subscriptionEndDate);
+    const envAppUrl = (process.env.APP_URL || '').trim();
+    const baseTargetUrl =
+      envAppUrl.startsWith('https://')
+        ? envAppUrl.replace(/\/+$/, '')
+        : webAppUrlOverride && webAppUrlOverride.startsWith('https://')
+          ? webAppUrlOverride.replace(/\/+$/, '')
+          : resolveWebAppUrl();
+    const targetUrl = buildTelegramWebAppLaunchUrl(baseTargetUrl, tgId, subscriptionEndDate, {
+      proGrant: true,
+      displayName: updated.fullName,
+    });
     await resetChatMenuButtonToDefault(botToken, tgId);
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,

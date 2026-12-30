@@ -18,6 +18,7 @@ import {
   PLAN_DAYS,
   PLAN_PRICES,
   pruneOldReceiptImages,
+  resolvePublicOrigin,
   sanitizeString,
   schedulePersistAdminState,
   type ActivityEvent,
@@ -582,10 +583,18 @@ export function registerAdminRoutes(app: Express): void {
                 : plan === '365d'
                   ? '365 kunlik (Yillik)'
                   : 'Cheksiz';
+      const envAppUrl = (process.env.APP_URL || '').trim();
+      const originFallback = resolvePublicOrigin(req);
+      const baseTargetUrl = envAppUrl.startsWith('https://')
+        ? envAppUrl.replace(/\/+$/, '')
+        : originFallback.startsWith('https://')
+          ? originFallback.replace(/\/+$/, '')
+          : resolveWebAppUrl();
       const targetUrl = buildTelegramWebAppLaunchUrl(
-        resolveWebAppUrl(),
+        baseTargetUrl,
         telegramId,
         record.expiresAt,
+        { proGrant: true, displayName: record.fullName },
       );
       await resetChatMenuButtonToDefault(subToken, telegramId);
       callTelegramApi(subToken, 'sendMessage', {

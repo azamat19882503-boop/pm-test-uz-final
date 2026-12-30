@@ -28,6 +28,7 @@ export async function handleApprovalCallbackQuery(
   cb: TelegramCallbackQueryLike,
   botToken: string,
   state: AdminOperationalState,
+  webAppUrlOverride?: string,
 ): Promise<boolean> {
   const data = String(cb.data || '');
   if (data === 'noop') {
@@ -61,7 +62,14 @@ export async function handleApprovalCallbackQuery(
 
   if (approveMatch) {
     const days = Number(approveMatch[2]) as PaidPlanDays;
-    const result = await activateApprovedSubscription(state, userId, days, callerId, botToken);
+    const result = await activateApprovedSubscription(
+      state,
+      userId,
+      days,
+      callerId,
+      botToken,
+      webAppUrlOverride,
+    );
     if (botToken) {
       await callTelegramApi(botToken, 'answerCallbackQuery', {
         callback_query_id: cb.id,

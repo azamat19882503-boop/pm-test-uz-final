@@ -142,11 +142,12 @@ export function useAppAuth({
       if (cancelled) return;
 
       const wa = initTelegramWebAppUi() || getTelegramWebApp();
+      if (launchOk) return;
       const initData = getTelegramInitDataFallback(wa);
       const unsafeUser = wa?.initDataUnsafe?.user;
 
       if (!initData && !unsafeUser?.id) {
-        if (!launchOk && !cancelled && attempts < 10) {
+        if (!cancelled && attempts < 10) {
           attempts += 1;
           window.setTimeout(() => void tryWebAppLogin(), 250);
         }

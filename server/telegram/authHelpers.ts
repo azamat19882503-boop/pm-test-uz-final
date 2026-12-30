@@ -187,17 +187,32 @@ export function createTelegramLaunchToken(
   telegramId: string,
   expiresAt: number | null,
   botTokens: string[] = getConfiguredTelegramTokens(),
+  opts?: { proGrant?: boolean; displayName?: string },
 ): string {
   const tgId = String(telegramId || '').replace(/[^\d]/g, '');
   if (!/^\d{5,20}$/.test(tgId) || botTokens.length === 0) return '';
   const nowSec = Math.floor(Date.now() / 1000);
-  const maxExpSec = nowSec + 90 * 86400;
+  const maxExpSec = nowSec + 180 * 86400;
   const subExpSec =
     typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > Date.now()
       ? Math.ceil(expiresAt / 1000)
       : maxExpSec;
   const exp = Math.min(maxExpSec, Math.max(nowSec + 3600, subExpSec));
-  const payloadB64 = Buffer.from(JSON.stringify({ tgId, iat: nowSec, exp }), 'utf8').toString('base64url');
+  const payload: {
+    tgId: string;
+    iat: number;
+    exp: number;
+    proGrant?: 1;
+    unlimited?: 1;
+    name?: string;
+  } = { tgId, iat: nowSec, exp };
+  if (opts?.proGrant) {
+    payload.proGrant = 1;
+    if (expiresAt === null) payload.unlimited = 1;
+  }
+  const cleanName = sanitizeString(opts?.displayName || '', 60);
+  if (cleanName) payload.name = cleanName;
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const secretKey = crypto.createHmac('sha256', 'TgLaunchToken').update(botTokens[0]).digest();
   const sigHex = crypto.createHmac('sha256', secretKey).update(payloadB64).digest('hex');
   return `${payloadB64}.${sigHex}`;
@@ -207,8 +222,9 @@ export function buildTelegramWebAppLaunchUrl(
   baseUrl: string,
   telegramId: string,
   expiresAt: number | null,
+  opts?: { proGrant?: boolean; displayName?: string },
 ): string {
-  const token = createTelegramLaunchToken(telegramId, expiresAt);
+  const token = createTelegramLaunchToken(telegramId, expiresAt, undefined, opts);
   if (!token) return baseUrl;
   try {
     const u = new URL(baseUrl);
@@ -223,13 +239,19 @@ export function buildTelegramWebAppLaunchUrl(
 export function verifyTelegramLaunchToken(
   rawToken: string,
   botTokens: string[],
-): { telegramId: string } | null {
-  if (!rawToken || rawToken.length > 512 || botTokens.length === 0) return null;
+): {
+  telegramId: string;
+  proGrant: boolean;
+  unlimited: boolean;
+  expMs: number;
+  displayName?: string;
+} | null {
+  if (!rawToken || rawToken.length > 768 || botTokens.length === 0) return null;
   const dotIdx = rawToken.indexOf('.');
   if (dotIdx <= 0) return null;
   const payloadB64 = rawToken.slice(0, dotIdx).trim();
   const sigHex = rawToken.slice(dotIdx + 1).trim().toLowerCase();
-  if (!/^[A-Za-z0-9_-]{10,256}$/.test(payloadB64) || !/^[a-f0-9]{64}$/.test(sigHex)) {
+  if (!/^[A-Za-z0-9_-]{10,512}$/.test(payloadB64) || !/^[a-f0-9]{64}$/.test(sigHex)) {
     return null;
   }
 
@@ -249,6 +271,9 @@ export function verifyTelegramLaunchToken(
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
       tgId?: unknown;
       exp?: unknown;
+      proGrant?: unknown;
+      unlimited?: unknown;
+      name?: unknown;
     };
     const tgId = String(parsed.tgId ?? '').replace(/[^\d]/g, '');
     const exp = Number(parsed.exp ?? 0);
@@ -256,7 +281,13 @@ export function verifyTelegramLaunchToken(
     if (!/^\d{5,20}$/.test(tgId) || !Number.isFinite(exp) || exp <= nowSec) {
       return null;
     }
-    return { telegramId: tgId };
+    return {
+      telegramId: tgId,
+      proGrant: parsed.proGrant === 1,
+      unlimited: parsed.unlimited === 1,
+      expMs: exp * 1000,
+      displayName: typeof parsed.name === 'string' ? sanitizeString(parsed.name, 60) : undefined,
+    };
   } catch {
     return null;
   }
@@ -388,9 +419,13 @@ export function registerTelegramAuthRoutes(app: Express): void {
     }
     const state = loadAdminState();
     syncExpiredSubscribers(state);
+    const now = Date.now();
+    const resolved = resolveActiveSubscriptionForTelegramId(state, verified.telegramId, now);
     const sub = state.subscribers[verified.telegramId];
     const displayName =
-      sanitizeString(sub?.fullName || '', 80) || `O‘quvchi ${verified.telegramId.slice(-4)}`;
+      sanitizeString(sub?.fullName || '', 80) ||
+      verified.displayName ||
+      `O‘quvchi ${verified.telegramId.slice(-4)}`;
     const sessionUser = buildTelegramSessionPayload(
       {
         telegramId: verified.telegramId,
@@ -399,6 +434,16 @@ export function registerTelegramAuthRoutes(app: Express): void {
       },
       state,
     );
+
+    // If this stateless instance has no local record for the user yet (e.g. cold start on ephemeral /tmp),
+    // honor the server-signed HMAC proGrant carried inside the "Testlarni boshlash" button.
+    // Live blocked/rejected/expired records always win over the token.
+    if (!resolved.found && verified.proGrant && verified.expMs > now) {
+      sessionUser.isPro = true;
+      sessionUser.plan = 'pro';
+      sessionUser.proExpiresAt = verified.unlimited ? null : verified.expMs;
+    }
+
     return res.json({ ok: true, user: sessionUser });
   });
 
