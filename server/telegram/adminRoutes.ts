@@ -16,6 +16,12 @@ import {
 } from '../shared.js';
 import { requireAdminAuth } from '../adminAuth.js';
 import { getDefaultBotUsername, getDefaultSiteUrl } from '../platformConfig.js';
+import {
+  firebaseDatabaseId,
+  firebaseProjectId,
+  hasExplicitAdminCredentials,
+} from '../../src/lib/firebase-admin.js';
+import { handleTelegramFileProxy } from './fileProxy.js';
 
 const INACTIVE_THRESHOLD_MS = 48 * 60 * 60 * 1000;
 const REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -625,68 +631,12 @@ export function registerTelegramAdminRoutes(app: Express): void {
   });
 
   // Authenticated proxy to preview Telegram receipt photos/PDFs inside Admin Panel without exposing bot token
-  app.get('/api/admin/telegram/receipt-file/:fileId', async (req: Request, res: Response) => {
-    const fileId = sanitizeString(req.params.fileId, 200);
-    if (!/^[A-Za-z0-9_-]{10,200}$/.test(fileId)) {
-      return res.status(400).json({ error: 'Noto‘g‘ri fayl ID.' });
-    }
-    const tokens = [
-      (process.env.TELEGRAM_SUB_BOT_TOKEN || '').trim(),
-      (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
-    ].filter((t, i, arr) => t.length > 0 && arr.indexOf(t) === i);
-    if (tokens.length === 0) {
-      return res.status(503).json({ error: 'Telegram bot token sozlanmagan.' });
-    }
+  app.get('/api/admin/telegram/receipt-file/:fileId', (req: Request, res: Response) => {
+    void handleTelegramFileProxy(req, res);
+  });
 
-    const ALLOWED_EXT_MIME: Record<string, string> = {
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      webp: 'image/webp',
-      pdf: 'application/pdf',
-    };
-
-    for (const token of tokens) {
-      const info = await callTelegramApi(token, 'getFile', { file_id: fileId }).catch(() => ({
-        ok: false,
-        status: 500,
-        result: undefined,
-      }));
-      const rawPath =
-        info.ok && info.result && typeof info.result === 'object'
-          ? String((info.result as { file_path?: unknown }).file_path || '')
-          : '';
-      if (!rawPath || rawPath.includes('..') || rawPath.startsWith('/') || !/^[A-Za-z0-9_./-]{1,200}$/.test(rawPath)) {
-        continue;
-      }
-
-      const ext = rawPath.split('.').pop()?.toLowerCase() || '';
-      const safeMime = ALLOWED_EXT_MIME[ext];
-      if (!safeMime) {
-        return res.status(415).json({ error: 'Qo‘llab-quvvatlanmaydigan fayl formati.' });
-      }
-
-      try {
-        const fileRes = await fetch(`https://api.telegram.org/file/bot${token}/${rawPath}`, {
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (!fileRes.ok) continue;
-        const arrBuf = await fileRes.arrayBuffer();
-        if (arrBuf.byteLength === 0 || arrBuf.byteLength > 5 * 1024 * 1024) {
-          return res.status(413).json({ error: 'Chek fayli hajmi juda katta.' });
-        }
-        res.setHeader('Content-Type', safeMime);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Cache-Control', 'private, max-age=300');
-        return res.send(Buffer.from(arrBuf));
-      } catch {
-        continue;
-      }
-    }
-
-    return res.status(404).json({
-      error: 'Telegramdan chek rasmini yuklab bo‘lmadi (fayl eskirgan yoki bot tokeni mos emas).',
-    });
+  app.get('/api/telegram/file', requireAdminAuth, (req: Request, res: Response) => {
+    void handleTelegramFileProxy(req, res);
   });
 
   // Safe non-secret webhook diagnostics for Admin Panel
@@ -732,6 +682,9 @@ export function registerTelegramAdminRoutes(app: Express): void {
     return res.json({
       ok: true,
       storageMode: getAdminStateStorageMode(),
+      firebaseProjectId: firebaseProjectId || '',
+      firebaseDatabaseId,
+      adminCredentialsConfigured: hasExplicitAdminCredentials,
       adminIdsCount: adminIds.length,
       webhookSecretConfigured: Boolean((process.env.TELEGRAM_WEBHOOK_SECRET || '').trim()),
       sharedBotToken: sameToken,

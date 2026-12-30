@@ -84,6 +84,7 @@ export interface TelegramSubscriberItem {
   deviceLabel: string;
   receiptNote: string;
   receiptFileId?: string;
+  receiptUrl?: string;
   receiptImageDataUrl?: string;
   source?: 'telegram' | 'web';
   contact?: string;
@@ -103,6 +104,7 @@ export interface PendingApprovalItem {
   isPremium: boolean;
   subscriptionEndDate: number | null;
   receiptFileId?: string;
+  receiptUrl?: string;
   receiptNote?: string;
   approvedAt?: number | null;
   approvedBy?: string;

@@ -1,9 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { adminFetch } from '../../lib/adminApi.ts';
 import {
+  activeFirestoreDatabaseId,
+  fetchPaymentReceiptsForAdmin,
+  updatePaymentReceiptStatusInClientDb,
+  type FirestorePaymentReceipt,
+} from '../../lib/firebase.ts';
+import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   CloudUpload,
+  Image as ImageIcon,
   Lock,
   RefreshCw,
   Search,
@@ -42,6 +50,7 @@ interface AdminSubscriptionsTabProps {
     config: BotDisplayConfig;
   };
   loading: boolean;
+  overviewError?: string;
   onRefresh: () => void;
   onSyncSubscriptionToFirestore?: (
     uid: string,
@@ -100,6 +109,7 @@ export function AdminSubscriptionsTab({
   pendingApprovals = [],
   botStatus,
   loading,
+  overviewError = '',
   onRefresh,
   onSyncSubscriptionToFirestore,
 }: AdminSubscriptionsTabProps) {
@@ -116,8 +126,18 @@ export function AdminSubscriptionsTab({
   const [notice, setNotice] = useState('');
   const [copiedCode, setCopiedCode] = useState('');
   const [receiptModal, setReceiptModal] = useState<TelegramSubscriberItem | null>(null);
+  const [firestoreReceipts, setFirestoreReceipts] = useState<FirestorePaymentReceipt[]>([]);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const [receiptsDebug, setReceiptsDebug] = useState<{
+    databaseId: string;
+    error?: string;
+    errorCode?: string;
+  }>({ databaseId: activeFirestoreDatabaseId });
   const [webhookInfo, setWebhookInfo] = useState<{
     storageMode: string;
+    firebaseProjectId?: string;
+    firebaseDatabaseId?: string;
+    adminCredentialsConfigured?: boolean;
     adminIdsCount: number;
     webhookSecretConfigured: boolean;
     sharedBotToken: boolean;
@@ -130,16 +150,72 @@ export function AdminSubscriptionsTab({
     } | null;
   } | null>(null);
 
+  const loadFirestoreReceipts = useCallback(async () => {
+    setReceiptsLoading(true);
+    try {
+      const result = await fetchPaymentReceiptsForAdmin();
+      setFirestoreReceipts(result.receipts);
+      setReceiptsDebug({
+        databaseId: result.databaseId,
+        error: result.error,
+        errorCode: result.errorCode,
+      });
+    } finally {
+      setReceiptsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadFirestoreReceipts();
+  }, [loadFirestoreReceipts]);
+
+  const handleRefreshAll = useCallback(() => {
+    onRefresh();
+    void loadFirestoreReceipts();
+  }, [loadFirestoreReceipts, onRefresh]);
+
   useEffect(() => {
     if (!cfgDirtyRef.current) {
       setCfg(botStatus.config);
     }
   }, [botStatus.config]);
 
-  // Merge subscribers and pendingApprovals so each user appears only ONCE
+  // Merge server subscribers, pendingApprovals, and Firestore paymentReceipts so each user appears ONCE
   const unifiedRows = useMemo<UnifiedRow[]>(() => {
     const matchedApprovalIds = new Set<string>();
+    const matchedReceiptIds = new Set<string>();
     const rows: UnifiedRow[] = [];
+
+    const receiptMatchesSub = (r: FirestorePaymentReceipt, sub: TelegramSubscriberItem): boolean => {
+      if (sub.siteUserId && (r.siteUserId === sub.siteUserId || r.userId === sub.siteUserId)) return true;
+      if (r.telegramId && sub.telegramId === r.telegramId) return true;
+      if (r.userId && sub.telegramId === r.userId) return true;
+      return false;
+    };
+
+    const receiptToApproval = (r: FirestorePaymentReceipt): PendingApprovalItem => {
+      const paidPlan: '30d' | '90d' | '180d' | '365d' =
+        r.plan === '90d' || r.plan === '180d' || r.plan === '365d' ? r.plan : '30d';
+      const paidDays: 30 | 90 | 180 | 365 =
+        r.days === 365 ? 365 : r.days === 180 ? 180 : r.days === 90 ? 90 : 30;
+      return {
+        userId: r.userId || r.id,
+        telegramChatId: r.telegramId,
+        fullName: r.fullName,
+        username: r.username,
+        plan: paidPlan,
+        days: paidDays,
+        amountUzs: r.amountUzs || r.amount,
+        status: r.status,
+        isPremium: r.status === 'approved' && (!r.expiresAt || r.expiresAt > Date.now()),
+        subscriptionEndDate: r.expiresAt,
+        receiptFileId: r.fileId || undefined,
+        receiptUrl: r.receiptUrl || undefined,
+        receiptNote: r.receiptNote || undefined,
+        createdAt: r.createdAtMs,
+        updatedAt: r.updatedAtMs,
+      };
+    };
 
     for (const sub of subscribers) {
       const matched = pendingApprovals.find(
@@ -147,48 +223,120 @@ export function AdminSubscriptionsTab({
       );
       if (matched) matchedApprovalIds.add(matched.userId);
 
+      const matchedReceipt = firestoreReceipts.find(
+        (r) => !matchedReceiptIds.has(r.id) && receiptMatchesSub(r, sub),
+      );
+      if (matchedReceipt) matchedReceiptIds.add(matchedReceipt.id);
+
+      const mergedSub: TelegramSubscriberItem = matchedReceipt
+        ? {
+            ...sub,
+            receiptFileId: sub.receiptFileId || matchedReceipt.fileId || undefined,
+            receiptUrl: sub.receiptUrl || matchedReceipt.receiptUrl || undefined,
+            receiptNote: sub.receiptNote || matchedReceipt.receiptNote || '',
+            status:
+              matchedReceipt.status === 'pending' &&
+              matchedReceipt.updatedAtMs > (sub.updatedAt || 0) &&
+              sub.status !== 'active' &&
+              sub.status !== 'blocked'
+                ? 'pending'
+                : sub.status,
+            updatedAt: Math.max(sub.updatedAt || 0, matchedReceipt.updatedAtMs || 0),
+          }
+        : sub;
+
       const searchBlob = [
-        sub.fullName,
-        sub.telegramId,
-        sub.siteUserId || '',
-        sub.username || '',
-        sub.contact || '',
-        sub.accessCode || '',
+        mergedSub.fullName,
+        mergedSub.telegramId,
+        mergedSub.siteUserId || '',
+        mergedSub.username || '',
+        mergedSub.contact || '',
+        mergedSub.accessCode || '',
         matched?.userId || '',
         matched?.username || '',
+        matchedReceipt?.id || '',
       ]
         .join(' ')
         .toLowerCase();
 
       rows.push({
         kind: 'subscriber',
-        key: `sub:${sub.telegramId}`,
-        statusGroup: sub.status,
-        updatedAt: Math.max(sub.updatedAt || 0, matched?.updatedAt || 0),
+        key: `sub:${mergedSub.telegramId}`,
+        statusGroup: mergedSub.status,
+        updatedAt: Math.max(
+          mergedSub.updatedAt || 0,
+          matched?.updatedAt || 0,
+          matchedReceipt?.updatedAtMs || 0,
+        ),
         searchBlob,
-        sub,
-        linkedApproval: matched,
+        sub: mergedSub,
+        linkedApproval: matched || (matchedReceipt ? receiptToApproval(matchedReceipt) : undefined),
       });
     }
 
     for (const ap of pendingApprovals) {
       if (matchedApprovalIds.has(ap.userId)) continue;
+      const matchedReceipt = firestoreReceipts.find(
+        (r) =>
+          !matchedReceiptIds.has(r.id) &&
+          (r.userId === ap.userId ||
+            (ap.telegramChatId && r.telegramId === ap.telegramChatId) ||
+            r.telegramId === ap.userId),
+      );
+      if (matchedReceipt) matchedReceiptIds.add(matchedReceipt.id);
+
+      const mergedApproval: PendingApprovalItem = matchedReceipt
+        ? {
+            ...ap,
+            receiptFileId: ap.receiptFileId || matchedReceipt.fileId || undefined,
+            receiptUrl: ap.receiptUrl || matchedReceipt.receiptUrl || undefined,
+            receiptNote: ap.receiptNote || matchedReceipt.receiptNote || undefined,
+            updatedAt: Math.max(ap.updatedAt || 0, matchedReceipt.updatedAtMs || 0),
+          }
+        : ap;
+
       const searchBlob = [
-        ap.fullName,
-        ap.userId,
-        ap.telegramChatId || '',
-        ap.username || '',
+        mergedApproval.fullName,
+        mergedApproval.userId,
+        mergedApproval.telegramChatId || '',
+        mergedApproval.username || '',
       ]
         .join(' ')
         .toLowerCase();
 
       rows.push({
         kind: 'approval',
-        key: `ap:${ap.userId}`,
-        statusGroup: mapApprovalToStatusGroup(ap),
-        updatedAt: ap.updatedAt || ap.createdAt || 0,
+        key: `ap:${mergedApproval.userId}`,
+        statusGroup: mapApprovalToStatusGroup(mergedApproval),
+        updatedAt: mergedApproval.updatedAt || mergedApproval.createdAt || 0,
         searchBlob,
-        approval: ap,
+        approval: mergedApproval,
+      });
+    }
+
+    // Firestore-only receipts (e.g. saved by webhook when server stateStore was ephemeral /tmp)
+    for (const r of firestoreReceipts) {
+      if (matchedReceiptIds.has(r.id)) continue;
+      const approval = receiptToApproval(r);
+      const searchBlob = [
+        r.fullName,
+        r.id,
+        r.userId,
+        r.telegramId,
+        r.username,
+        r.contact || '',
+        r.receiptNote,
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      rows.push({
+        kind: 'approval',
+        key: `fs:${r.id}`,
+        statusGroup: mapApprovalToStatusGroup(approval),
+        updatedAt: r.updatedAtMs || r.createdAtMs || 0,
+        searchBlob,
+        approval,
       });
     }
 
@@ -198,7 +346,7 @@ export function AdminSubscriptionsTab({
       if (aPending !== bPending) return bPending - aPending;
       return b.updatedAt - a.updatedAt;
     });
-  }, [pendingApprovals, subscribers]);
+  }, [firestoreReceipts, pendingApprovals, subscribers]);
 
   const stats = useMemo(() => {
     let active = 0;
@@ -250,7 +398,7 @@ export function AdminSubscriptionsTab({
         return null;
       }
       setNotice(successMsg);
-      onRefresh();
+      handleRefreshAll();
       return data;
     } catch {
       setNotice('Server bilan bog‘lanishda xatolik.');
@@ -344,6 +492,22 @@ export function AdminSubscriptionsTab({
     const updatedSub = data?.subscriber as TelegramSubscriberItem | undefined;
     const linkedUserId = typeof data?.linkedUserId === 'string' ? data.linkedUserId : '';
     if (updatedSub) {
+      const matchingFs = firestoreReceipts.filter(
+        (r) =>
+          r.id === sub.telegramId ||
+          r.telegramId === sub.telegramId ||
+          (linkedUserId && (r.id === linkedUserId || r.userId === linkedUserId)),
+      );
+      await Promise.all(
+        matchingFs.map((r) =>
+          updatePaymentReceiptStatusInClientDb(r.id, 'approved', {
+            tariff: targetPlan,
+            days: days ?? 3650,
+            amount: updatedSub.amountUzs,
+            expiresAt: updatedSub.expiresAt ?? null,
+          }).catch(() => undefined),
+        ),
+      );
       await syncSubscriberMutationToFirestore(
         updatedSub,
         linkedUserId,
@@ -400,6 +564,19 @@ export function AdminSubscriptionsTab({
         finalMsg,
       );
     } else if (url.endsWith('/reject')) {
+      const matchingFs = firestoreReceipts.filter(
+        (r) =>
+          r.id === updatedSub.telegramId ||
+          r.telegramId === updatedSub.telegramId ||
+          (linkedUserId && (r.id === linkedUserId || r.userId === linkedUserId)),
+      );
+      await Promise.all(
+        matchingFs.map((r) =>
+          updatePaymentReceiptStatusInClientDb(r.id, 'rejected', { expiresAt: null }).catch(
+            () => undefined,
+          ),
+        ),
+      );
       await syncSubscriberMutationToFirestore(
         updatedSub,
         linkedUserId,
@@ -442,11 +619,43 @@ export function AdminSubscriptionsTab({
         body: JSON.stringify({ days: item.days }),
       });
       const data = await res.json().catch(() => ({}));
+      let approval = data?.approval as PendingApprovalItem | undefined;
       if (!res.ok) {
-        setNotice(data?.error || 'Obunani tasdiqlashda xatolik yuz berdi.');
-        return;
+        // Fallback when receipt exists only in Firestore (e.g. after ephemeral server restart)
+        const targetTgId = /^\d{5,20}$/.test(item.telegramChatId || '') ? item.telegramChatId : '';
+        if (targetTgId) {
+          const fallbackRes = await adminFetch('/api/admin/subscribers/activate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              telegramId: targetTgId,
+              fullName: item.fullName,
+              username: item.username,
+              plan: item.plan,
+            }),
+          });
+          if (!fallbackRes.ok) {
+            setNotice(data?.error || 'Obunani tasdiqlashda xatolik yuz berdi.');
+            return;
+          }
+          const fbData = (await fallbackRes.json().catch(() => ({}))) as { subscriber?: TelegramSubscriberItem };
+          approval = {
+            ...item,
+            status: 'approved',
+            isPremium: true,
+            subscriptionEndDate: fbData?.subscriber?.expiresAt ?? Date.now() + item.days * 86_400_000,
+          };
+        } else {
+          setNotice(data?.error || 'Obunani tasdiqlashda xatolik yuz berdi.');
+          return;
+        }
       }
-      const approval = data?.approval as PendingApprovalItem | undefined;
+      await updatePaymentReceiptStatusInClientDb(item.userId, 'approved', {
+        tariff: item.plan,
+        days: item.days,
+        amount: item.amountUzs,
+        expiresAt: approval?.subscriptionEndDate ?? Date.now() + item.days * 86_400_000,
+      }).catch(() => undefined);
       if (approval && onSyncSubscriptionToFirestore && isLikelyFirestoreUid(approval.userId)) {
         try {
           await syncApprovalToFirestore(approval);
@@ -457,7 +666,7 @@ export function AdminSubscriptionsTab({
       } else {
         setNotice(`${item.fullName} obunasi (${item.days} kun) tasdiqlandi!`);
       }
-      onRefresh();
+      handleRefreshAll();
     } catch {
       setNotice('Server bilan bog‘lanishda xatolik.');
     } finally {
@@ -473,10 +682,14 @@ export function AdminSubscriptionsTab({
         method: 'POST',
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      const receiptOnly = !res.ok && res.status === 404 && firestoreReceipts.some((r) => r.id === item.userId);
+      if (!res.ok && !receiptOnly) {
         setNotice(data?.error || 'So‘rovni rad etishda xatolik yuz berdi.');
         return;
       }
+      await updatePaymentReceiptStatusInClientDb(item.userId, 'rejected', {
+        expiresAt: null,
+      }).catch(() => undefined);
       const approval = data?.approval as PendingApprovalItem | undefined;
       if (onSyncSubscriptionToFirestore && isLikelyFirestoreUid(item.userId)) {
         try {
@@ -493,7 +706,7 @@ export function AdminSubscriptionsTab({
       } else {
         setNotice(`${item.fullName} so‘rovi rad etildi.`);
       }
-      onRefresh();
+      handleRefreshAll();
     } catch {
       setNotice('Server bilan bog‘lanishda xatolik.');
     } finally {
@@ -530,6 +743,9 @@ export function AdminSubscriptionsTab({
       const data = (await res.json().catch(() => null)) as {
         error?: string;
         storageMode?: string;
+        firebaseProjectId?: string;
+        firebaseDatabaseId?: string;
+        adminCredentialsConfigured?: boolean;
         adminIdsCount?: number;
         webhookSecretConfigured?: boolean;
         sharedBotToken?: boolean;
@@ -546,6 +762,9 @@ export function AdminSubscriptionsTab({
       } else {
         setWebhookInfo({
           storageMode: data.storageMode || 'unknown',
+          firebaseProjectId: data.firebaseProjectId || '',
+          firebaseDatabaseId: data.firebaseDatabaseId || '',
+          adminCredentialsConfigured: Boolean(data.adminCredentialsConfigured),
           adminIdsCount: Number(data.adminIdsCount) || 0,
           webhookSecretConfigured: Boolean(data.webhookSecretConfigured),
           sharedBotToken: Boolean(data.sharedBotToken),
@@ -605,6 +824,27 @@ export function AdminSubscriptionsTab({
           >
             Yopish
           </button>
+        </div>
+      )}
+
+      {(overviewError || receiptsDebug.error) && (
+        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-[12.5px] text-[#991B1B] flex items-start gap-2.5">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#DC2626]" />
+          <div className="space-y-1 min-w-0">
+            <div className="font-bold">Cheklarni yuklashda diagnostika xatosi</div>
+            {overviewError && (
+              <div className="break-words">
+                <strong>Server (/api/admin/overview):</strong> {overviewError}
+              </div>
+            )}
+            {receiptsDebug.error && (
+              <div className="break-words">
+                <strong>Firestore (paymentReceipts · DB: {receiptsDebug.databaseId}):</strong>{' '}
+                {receiptsDebug.errorCode ? `[${receiptsDebug.errorCode}] ` : ''}
+                {receiptsDebug.error}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -682,11 +922,11 @@ export function AdminSubscriptionsTab({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onRefresh}
-            disabled={loading}
+            onClick={handleRefreshAll}
+            disabled={loading || receiptsLoading}
             className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-[#D4E0F0] bg-white hover:bg-[#F8FAFD] text-[12px] font-semibold text-[#1A2B4B] whitespace-nowrap cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading || receiptsLoading ? 'animate-spin' : ''}`} />
             <span>Yangilash</span>
           </button>
           <button
@@ -888,6 +1128,35 @@ export function AdminSubscriptionsTab({
                           <div className="text-[12px] font-semibold text-[#334155] whitespace-nowrap">
                             {endDateStr ? `${endDateStr} gacha` : 'Tasdiq kutilmoqda'}
                           </div>
+                          {(ap.receiptFileId || ap.receiptUrl || ap.receiptNote) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptModal({
+                                  telegramId: ap.telegramChatId || ap.userId,
+                                  siteUserId: isLikelyFirestoreUid(ap.userId) ? ap.userId : undefined,
+                                  fullName: ap.fullName,
+                                  username: ap.username,
+                                  plan: ap.plan as SubPlan,
+                                  status: mapApprovalToStatusGroup(ap),
+                                  amountUzs: ap.amountUzs,
+                                  createdAt: ap.createdAt,
+                                  updatedAt: ap.updatedAt,
+                                  expiresAt: ap.subscriptionEndDate,
+                                  accessCode: '',
+                                  deviceLabel: '',
+                                  receiptNote: ap.receiptNote || '',
+                                  receiptFileId: ap.receiptFileId,
+                                  receiptUrl: ap.receiptUrl,
+                                  source: ap.telegramChatId ? 'telegram' : 'web',
+                                })
+                              }
+                              className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                              <span>Chekni ko‘rish</span>
+                            </button>
+                          )}
                           {ap.receiptNote && (
                             <div className="text-[11px] text-[#64748B] mt-1 max-w-[240px] truncate">
                               {ap.receiptNote}
@@ -993,6 +1262,17 @@ export function AdminSubscriptionsTab({
                     {webhookInfo.storageMode}
                   </span>
                   {webhookInfo.storageMode === 'tmp-ephemeral' && ' (diqqat: serverless /tmp ma’lumotlarni saqlamaydi — Cloud SQL yoki Upstash Redis ulang)'}
+                </div>
+                <div>
+                  <strong>Firestore DB (server / mijoz):</strong>{' '}
+                  <span className="font-mono text-[11.5px]">
+                    {webhookInfo.firebaseDatabaseId || '(noma’lum)'} / {receiptsDebug.databaseId}
+                  </span>
+                  {webhookInfo.adminCredentialsConfigured === false && (
+                    <span className="ml-2 text-[#B45309] font-semibold">
+                      · FIREBASE_SERVICE_ACCOUNT_JSON sozlanmagan
+                    </span>
+                  )}
                 </div>
                 <div>
                   <strong>Admin Telegram ID lar soni:</strong>{' '}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -27,8 +27,6 @@ import type {
   Subject,
   UserProfile,
 } from '../types.ts';
-import { PdfTestGenerator } from './PdfTestGenerator.tsx';
-import { BookAiImportModal } from './BookAiImportModal.tsx';
 import { SUBJECT_LABELS } from '../lib/gamification.ts';
 import {
   computePromptSimilarity,
@@ -40,23 +38,67 @@ import { PRIMARY_ADMIN_EMAILS } from '../lib/adminConfig.ts';
 import { adminFetch } from '../lib/adminApi.ts';
 import { isFetchTimeoutError, readJsonSafe } from '../lib/http.ts';
 import { PLATFORM_CONFIG } from '../lib/platformConfig.ts';
-import { AdminAnalyticsTab, type AdminStatsSummary } from './admin/AdminAnalyticsTab.tsx';
-import { AdminQuestionsTab } from './admin/AdminQuestionsTab.tsx';
-import { AdminLmsTab } from './admin/AdminLmsTab.tsx';
+import type { AdminStatsSummary } from './admin/AdminAnalyticsTab.tsx';
 import {
   AdminQuestionModal,
   EMPTY_QUESTION_FORM,
   type QuestionFormState,
 } from './admin/AdminQuestionModal.tsx';
-import { AdminActivityTab } from './admin/AdminActivityTab.tsx';
-import { AdminParticipantsTab } from './admin/AdminParticipantsTab.tsx';
-import { AdminImportTab } from './admin/AdminImportTab.tsx';
-import { AdminTelegramTab } from './admin/AdminTelegramTab.tsx';
-import { AdminSubscriptionsTab } from './admin/AdminSubscriptionsTab.tsx';
-import { AdminUsersTab } from './admin/AdminUsersTab.tsx';
-import { AdminReportsTab } from './admin/AdminReportsTab.tsx';
 import type { AdminOverviewResponse, TelegramDraftItem, TrafficRange } from './admin/types.ts';
 import type { RestorableQuestionDraft } from '../lib/questionBackup.ts';
+
+const PdfTestGenerator = lazy(() =>
+  import('./PdfTestGenerator.tsx').then((m) => ({ default: m.PdfTestGenerator })),
+);
+const BookAiImportModal = lazy(() =>
+  import('./BookAiImportModal.tsx').then((m) => ({ default: m.BookAiImportModal })),
+);
+const AdminAnalyticsTab = lazy(() =>
+  import('./admin/AdminAnalyticsTab.tsx').then((m) => ({ default: m.AdminAnalyticsTab })),
+);
+const AdminQuestionsTab = lazy(() =>
+  import('./admin/AdminQuestionsTab.tsx').then((m) => ({ default: m.AdminQuestionsTab })),
+);
+const AdminLmsTab = lazy(() =>
+  import('./admin/AdminLmsTab.tsx').then((m) => ({ default: m.AdminLmsTab })),
+);
+const AdminActivityTab = lazy(() =>
+  import('./admin/AdminActivityTab.tsx').then((m) => ({ default: m.AdminActivityTab })),
+);
+const AdminParticipantsTab = lazy(() =>
+  import('./admin/AdminParticipantsTab.tsx').then((m) => ({ default: m.AdminParticipantsTab })),
+);
+const AdminImportTab = lazy(() =>
+  import('./admin/AdminImportTab.tsx').then((m) => ({ default: m.AdminImportTab })),
+);
+const AdminTelegramTab = lazy(() =>
+  import('./admin/AdminTelegramTab.tsx').then((m) => ({ default: m.AdminTelegramTab })),
+);
+const AdminSubscriptionsTab = lazy(() =>
+  import('./admin/AdminSubscriptionsTab.tsx').then((m) => ({ default: m.AdminSubscriptionsTab })),
+);
+const AdminUsersTab = lazy(() =>
+  import('./admin/AdminUsersTab.tsx').then((m) => ({ default: m.AdminUsersTab })),
+);
+const AdminReportsTab = lazy(() =>
+  import('./admin/AdminReportsTab.tsx').then((m) => ({ default: m.AdminReportsTab })),
+);
+
+function AdminTabFallback() {
+  return (
+    <div
+      className="rounded-3xl border border-[#D6E4F7] bg-white p-8 space-y-4 animate-pulse"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="h-6 w-48 rounded-xl bg-slate-200/80" />
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+        <div className="h-44 rounded-2xl bg-slate-100" />
+        <div className="h-44 rounded-2xl bg-slate-100" />
+      </div>
+    </div>
+  );
+}
 
 interface AdminPanelViewProps {
   questions: Question[];
@@ -177,6 +219,7 @@ export function AdminPanelView({
   const [trafficRange, setTrafficRange] = useState<TrafficRange>('all');
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState('');
   const [adminUids, setAdminUids] = useState<string[]>([]);
   const [envAdminEmails, setEnvAdminEmails] = useState<string[]>([]);
   const [envFirestoreWarning, setEnvFirestoreWarning] = useState(false);
@@ -199,19 +242,29 @@ export function AdminPanelView({
   const loadOverview = useCallback(
     async (range: TrafficRange = trafficRange) => {
       setOverviewLoading(true);
+      setOverviewError('');
       try {
         const res = await adminFetch(`/api/admin/overview?range=${encodeURIComponent(range)}`);
         if (res.ok) {
           const data = await readJsonSafe<AdminOverviewResponse>(res);
           if (data) setOverview(data);
-        } else if (res.status === 401 || res.status === 403) {
+        } else {
           const errData = await readJsonSafe<{ error?: string }>(res);
-          setStatusMessage(
+          const msg =
             errData?.error ||
-              'Server ma’lumotlarini yuklash uchun tasdiqlangan administrator sifatida Google orqali kiring.',
-          );
+            (res.status === 401 || res.status === 403
+              ? 'Server ma’lumotlarini yuklash uchun tasdiqlangan administrator sifatida Google orqali kiring.'
+              : `Serverdan obunalarni yuklab bo‘lmadi (HTTP ${res.status}).`);
+          setOverviewError(msg);
+          if (res.status === 401 || res.status === 403) {
+            setStatusMessage(msg);
+          }
         }
       } catch (err) {
+        const msg = isFetchTimeoutError(err)
+          ? err.message
+          : 'Server bilan bog‘lanishda xatolik (/api/admin/overview).';
+        setOverviewError(msg);
         if (isFetchTimeoutError(err)) {
           setStatusMessage(err.message);
         }
@@ -934,6 +987,7 @@ export function AdminPanelView({
           )}
 
           {/* Tab Content */}
+      <Suspense fallback={<AdminTabFallback />}>
       {activeTab === 'analytics' && (
         <AdminAnalyticsTab
           questions={questions}
@@ -1062,6 +1116,7 @@ export function AdminPanelView({
           pendingApprovals={overview?.pendingApprovals || []}
           botStatus={botStatus}
           loading={overviewLoading}
+          overviewError={overviewError}
           onRefresh={() => void loadOverview()}
           onSyncSubscriptionToFirestore={onUpdateSubscription}
         />
@@ -1098,27 +1153,36 @@ export function AdminPanelView({
           onRefresh={() => void loadAssignmentsFromServer()}
         />
       )}
+      </Suspense>
         </div>
       </div>
 
       {/* Modals */}
-      <PdfTestGenerator questions={questions} open={pdfOpen} onClose={() => setPdfOpen(false)} />
+      {pdfOpen && (
+        <Suspense fallback={null}>
+          <PdfTestGenerator questions={questions} open={pdfOpen} onClose={() => setPdfOpen(false)} />
+        </Suspense>
+      )}
 
-      <BookAiImportModal
-        open={aiImportOpen}
-        onClose={() => setAiImportOpen(false)}
-        isAdmin={isAdmin}
-        existingQuestions={questions}
-        onSaveBatch={async (items) => {
-          const count = await handleSaveBatch(items);
-          setStatusMessage(
-            isAdmin
-              ? `${count} ta savol AI orqali bazaga yuklandi va kesh versiyasi yangilandi!`
-              : `${count} ta savol lokal ko‘rish rejimida ro‘yxatga qo‘shildi.`,
-          );
-          return count;
-        }}
-      />
+      {aiImportOpen && (
+        <Suspense fallback={null}>
+          <BookAiImportModal
+            open={aiImportOpen}
+            onClose={() => setAiImportOpen(false)}
+            isAdmin={isAdmin}
+            existingQuestions={questions}
+            onSaveBatch={async (items) => {
+              const count = await handleSaveBatch(items);
+              setStatusMessage(
+                isAdmin
+                  ? `${count} ta savol AI orqali bazaga yuklandi va kesh versiyasi yangilandi!`
+                  : `${count} ta savol lokal ko‘rish rejimida ro‘yxatga qo‘shildi.`,
+              );
+              return count;
+            }}
+          />
+        </Suspense>
+      )}
 
       <AdminQuestionModal
         open={modalOpen}

@@ -39,6 +39,13 @@ function readEnvOrFallback(envVal: string | undefined, fallbackVal: string | und
   return trimmed || (typeof fallbackVal === 'string' ? fallbackVal.trim() : '');
 }
 
+const DEFAULT_FIRESTORE_DATABASE_ID = 'ai-studio-c3465440-5192-48d1-8068-a2c48142d709';
+
+const resolvedDatabaseId = readEnvOrFallback(
+  import.meta.env.VITE_FIREBASE_DATABASE_ID,
+  localFallback.firestoreDatabaseId,
+) || DEFAULT_FIRESTORE_DATABASE_ID;
+
 const firebaseConfig = {
   apiKey: readEnvOrFallback(import.meta.env.VITE_FIREBASE_API_KEY, localFallback.apiKey),
   authDomain: readEnvOrFallback(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN, localFallback.authDomain),
@@ -52,11 +59,10 @@ const firebaseConfig = {
     localFallback.messagingSenderId,
   ),
   appId: readEnvOrFallback(import.meta.env.VITE_FIREBASE_APP_ID, localFallback.appId),
-  firestoreDatabaseId: readEnvOrFallback(
-    import.meta.env.VITE_FIREBASE_DATABASE_ID,
-    localFallback.firestoreDatabaseId,
-  ),
+  firestoreDatabaseId: resolvedDatabaseId,
 };
+
+export const activeFirestoreDatabaseId = resolvedDatabaseId;
 
 export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
@@ -66,7 +72,10 @@ const app = isFirebaseConfigured ? initializeApp(firebaseConfig) : null;
 
 function createFirestoreDb() {
   if (!app) return null;
-  const dbId = firebaseConfig.firestoreDatabaseId || undefined;
+  const dbId =
+    firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+      ? firebaseConfig.firestoreDatabaseId
+      : undefined;
   try {
     return initializeFirestore(
       app,

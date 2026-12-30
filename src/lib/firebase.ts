@@ -1,4 +1,5 @@
 export {
+  activeFirestoreDatabaseId,
   auth,
   checkIsAdmin,
   db,
@@ -67,3 +68,11 @@ export {
   revokeAdminRoleInDb,
   updateQuestionReportStatusInDb,
 } from './firebase/admin.ts';
+
+export {
+  fetchPaymentReceiptsForAdmin,
+  PAYMENT_RECEIPTS_COLLECTION,
+  updatePaymentReceiptStatusInClientDb,
+  type FetchPaymentReceiptsResult,
+  type FirestorePaymentReceipt,
+} from './firebase/receipts.ts';

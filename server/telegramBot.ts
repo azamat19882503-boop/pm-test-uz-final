@@ -16,6 +16,8 @@ import {
   registerSubscriptionStatusRoute,
   rejectPendingSubscription,
 } from './telegram/subscriptions.js';
+import { requireAdminAuth } from './adminAuth.js';
+import { handleTelegramFileProxy } from './telegram/fileProxy.js';
 
 export {
   activateApprovedSubscription,
@@ -58,6 +60,11 @@ export function registerTelegramWebhookRoutes(app: Express): void {
 
   // Backwards-compatible alias for earlier webhook URL
   app.post('/api/telegram/sub-webhook', handleExpressSubWebhook);
+
+  // Authenticated Telegram receipt image/PDF proxy (matched by Vercel /api/telegram/(.*) rewrite)
+  app.get('/api/telegram/file', requireAdminAuth, (req: Request, res: Response) => {
+    void handleTelegramFileProxy(req, res);
+  });
 }
 
 /**

@@ -612,6 +612,117 @@
         "dateKey",
         "createdAt"
       ]
+    },
+    "PaymentReceipt": {
+      "title": "PaymentReceipt",
+      "description": "Subscription payment receipt submitted via Telegram bot or website, strictly restricted to Teacher Admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "telegramId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "siteUserId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "contact": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "tariff": {
+          "type": "string",
+          "enum": ["1d", "30d", "90d", "180d", "365d", "unlimited"]
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["1d", "30d", "90d", "180d", "365d", "unlimited"]
+        },
+        "days": {
+          "type": "integer"
+        },
+        "amount": {
+          "type": "integer"
+        },
+        "amountUzs": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "fileId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "receiptUrl": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "receiptNote": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "source": {
+          "type": "string",
+          "enum": ["telegram", "web"]
+        },
+        "hasInlineImage": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": "integer"
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "telegramId",
+        "fullName",
+        "tariff",
+        "days",
+        "amount",
+        "status",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -650,6 +761,10 @@
     "/publicActivities/{activityId}": {
       "schema": { "$ref": "#/entities/PublicActivity" },
       "description": "PII-free public student session achievements (first name only) for real live activity popups."
+    },
+    "/paymentReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PaymentReceipt" },
+      "description": "Telegram and website payment receipts readable and modifiable only by verified Teacher Admins."
     }
   }
 }

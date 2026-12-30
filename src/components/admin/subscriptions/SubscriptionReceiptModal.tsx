@@ -28,12 +28,26 @@ export function SubscriptionReceiptModal({
 
   const hasInlineImg = isValidSafeDataUrl(subscriber.receiptImageDataUrl, 220_000);
 
+  const resolvedProxyUrl = (() => {
+    if (subscriber.receiptFileId && /^[A-Za-z0-9_-]{10,200}$/.test(subscriber.receiptFileId)) {
+      return `/api/telegram/file?file_id=${encodeURIComponent(subscriber.receiptFileId)}`;
+    }
+    const rawUrl = (subscriber.receiptUrl || '').trim();
+    if (
+      rawUrl.startsWith('/api/telegram/file?') ||
+      rawUrl.startsWith('/api/admin/telegram/receipt-file/')
+    ) {
+      return rawUrl;
+    }
+    return '';
+  })();
+
   useEffect(() => {
     setModalPlan(subscriber.plan);
   }, [subscriber]);
 
   useEffect(() => {
-    if (hasInlineImg || !subscriber.receiptFileId) {
+    if (hasInlineImg || !resolvedProxyUrl) {
       setTgFileUrl('');
       setTgFileMime('');
       setTgFileError('');
@@ -48,11 +62,11 @@ export function SubscriptionReceiptModal({
     setTgFileUrl('');
     setTgFileMime('');
 
-    adminFetch(`/api/admin/telegram/receipt-file/${encodeURIComponent(subscriber.receiptFileId)}`)
+    adminFetch(resolvedProxyUrl)
       .then(async (res) => {
         if (!res.ok) {
           const data = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error || 'Telegramdan chek rasmini yuklab bo‘lmadi.');
+          throw new Error(data.error || `Telegramdan chek rasmini yuklab bo‘lmadi (HTTP ${res.status}).`);
         }
         const blob = await res.blob();
         if (cancelled) return;
@@ -74,7 +88,7 @@ export function SubscriptionReceiptModal({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [hasInlineImg, subscriber.receiptFileId]);
+  }, [hasInlineImg, resolvedProxyUrl]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

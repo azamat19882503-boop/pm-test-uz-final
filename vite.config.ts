@@ -15,7 +15,7 @@ export default defineConfig(({command, mode}) => {
   );
   let localFirebaseConfig: Record<string, string> = {};
   try {
-    const localConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    const localConfigPath = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
     if (fs.existsSync(localConfigPath)) {
       const parsed = JSON.parse(fs.readFileSync(localConfigPath, 'utf8')) as Record<string, unknown>;
       for (const key of [
@@ -147,8 +147,8 @@ export default defineConfig(({command, mode}) => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -164,7 +164,48 @@ export default defineConfig(({command, mode}) => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 600,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|react-is|scheduler)[\\/]/,
+                priority: 40,
+              },
+              {
+                name: 'vendor-firebase-firestore',
+                test: /node_modules[\\/](firebase|@firebase)[\\/]firestore/,
+                priority: 35,
+              },
+              {
+                name: 'vendor-firebase',
+                test: /node_modules[\\/](firebase|@firebase)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-recharts',
+                test: /node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor|decimal\.js-light|es-toolkit|eventemitter3|immer|reselect|use-sync-external-store)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-xlsx',
+                test: /node_modules[\\/]xlsx[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-icons',
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                priority: 20,
+              },
+            ],
+          },
+        },
       },
     },
     server: {

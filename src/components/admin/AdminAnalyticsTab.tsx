@@ -1,14 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Bell, BellOff } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { LazyBarChart } from '../charts/LazyBarChart.tsx';
 import type { Question } from '../../types.ts';
 import { SUBJECT_LABELS } from '../../lib/gamification.ts';
 import { computeCurriculumSummary, STAGE_DEFINITIONS } from '../../lib/curriculum.ts';
@@ -238,36 +230,24 @@ export function AdminAnalyticsTab({
               Oxirgi 7 kundagi 15-daqiqalik mikro-sessiyalar dinamikasi
             </p>
           </div>
-          <div className="h-[260px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={WEEKLY_ACTIVITY_DATA}
-                margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E6EEF7" vertical={false} />
-                <XAxis
-                  dataKey="kun"
-                  tick={{ fill: '#64748B', fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fill: '#64748B', fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#FFFFFF',
-                    border: '1px solid #DDE6F2',
-                    borderRadius: 12,
-                    fontSize: 12,
-                  }}
-                />
-                <Bar dataKey="sessiyalar" name="Sessiyalar" fill="#2563EB" radius={[8, 8, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          <LazyBarChart
+            data={WEEKLY_ACTIVITY_DATA}
+            xAxisKey="kun"
+            margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
+            gridStroke="#E6EEF7"
+            xAxisTick={{ fill: '#64748B', fontSize: 12 }}
+            yAxisTick={{ fill: '#64748B', fontSize: 12 }}
+            hideAxesLines
+            tooltipContentStyle={{
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #DDE6F2',
+              borderRadius: 12,
+              fontSize: 12,
+            }}
+            bars={[
+              { dataKey: 'sessiyalar', name: 'Sessiyalar', fill: '#2563EB', radius: [8, 8, 0, 0] },
+            ]}
+          />
         </div>
 
         <div className="lg:col-span-5 card-soft rounded-3xl p-6">
@@ -279,37 +259,25 @@ export function AdminAnalyticsTab({
               Tushuntirishlarni kuchaytirish uchun ustuvor fanlar
             </p>
           </div>
-          <div className="h-[260px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={stats.subjectChartData}
-                margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E6EEF7" vertical={false} />
-                <XAxis
-                  dataKey="fan"
-                  tick={{ fill: '#64748B', fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <YAxis
-                  domain={[0, 100]}
-                  tick={{ fill: '#64748B', fontSize: 12 }}
-                  axisLine={false}
-                  tickLine={false}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#FFFFFF',
-                    border: '1px solid #DDE6F2',
-                    borderRadius: 12,
-                    fontSize: 12,
-                  }}
-                />
-                <Bar dataKey="xatoFoizi" name="Xato foizi (%)" fill="#EA580C" radius={[8, 8, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          <LazyBarChart
+            data={stats.subjectChartData}
+            xAxisKey="fan"
+            margin={{ top: 8, right: 8, left: -16, bottom: 0 }}
+            gridStroke="#E6EEF7"
+            xAxisTick={{ fill: '#64748B', fontSize: 12 }}
+            yAxisTick={{ fill: '#64748B', fontSize: 12 }}
+            yAxisDomain={[0, 100]}
+            hideAxesLines
+            tooltipContentStyle={{
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #DDE6F2',
+              borderRadius: 12,
+              fontSize: 12,
+            }}
+            bars={[
+              { dataKey: 'xatoFoizi', name: 'Xato foizi (%)', fill: '#EA580C', radius: [8, 8, 0, 0] },
+            ]}
+          />
         </div>
       </div>
 

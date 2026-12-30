@@ -33,6 +33,8 @@ export function getFirebaseProjectId(): string {
   return cachedProjectId;
 }
 
+const DEFAULT_FIRESTORE_DATABASE_ID = 'ai-studio-c3465440-5192-48d1-8068-a2c48142d709';
+
 export function getFirebaseDatabaseId(): string {
   if (cachedDatabaseId !== null) return cachedDatabaseId;
   const fromEnv = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || '').trim();
@@ -47,9 +49,9 @@ export function getFirebaseDatabaseId(): string {
     cachedDatabaseId =
       typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
         ? parsed.firestoreDatabaseId.trim()
-        : '(default)';
+        : DEFAULT_FIRESTORE_DATABASE_ID;
   } catch {
-    cachedDatabaseId = '(default)';
+    cachedDatabaseId = DEFAULT_FIRESTORE_DATABASE_ID;
   }
   return cachedDatabaseId;
 }

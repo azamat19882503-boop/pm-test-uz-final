@@ -41,6 +41,7 @@ import {
   resolveWebAppUrl,
 } from './telegram/subscriptions.js';
 import { buildTelegramWebAppLaunchUrl } from './telegram/authHelpers.js';
+import { updatePaymentReceiptStatusInFirestore } from './telegram/receiptStore.js';
 import {
   getDefaultBotUsername,
   getDefaultChannelUsername,
@@ -565,8 +566,19 @@ export function registerAdminRoutes(app: Express): void {
       discountEligible: false,
     };
     state.subscribers[telegramId] = record;
-    syncApprovalStateForSubscriber(state, record, telegramId, 'approved', now);
+    const linkedUserIdForSync = syncApprovalStateForSubscriber(state, record, telegramId, 'approved', now);
     schedulePersistAdminState();
+
+    await updatePaymentReceiptStatusInFirestore({
+      docIds: [telegramId, linkedUserIdForSync, record.siteUserId || ''].filter(Boolean),
+      telegramId: !isGeneratedWebReferenceId(telegramId) ? telegramId : undefined,
+      status: 'approved',
+      tariff: plan,
+      days: days ?? 3650,
+      amount: PLAN_PRICES[plan],
+      expiresAt,
+      reviewedBy: 'admin_panel',
+    });
 
     // Notify user via Telegram sub bot if configured (only for real Telegram IDs, not web-generated IDs)
     const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -610,7 +622,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: record, linkedUserId });
   });
 
-  app.post('/api/admin/subscribers/:tgId/extend', requireAdminAuth, (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/extend', requireAdminAuth, async (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const days = Math.max(1, Math.min(365, Math.floor(Number(req.body?.days) || 30)));
     const state = loadAdminState();
@@ -623,6 +635,13 @@ export function registerAdminRoutes(app: Express): void {
     sub.updatedAt = now;
     const linkedUserId = syncApprovalStateForSubscriber(state, sub, tgId, 'approved', now);
     schedulePersistAdminState();
+    await updatePaymentReceiptStatusInFirestore({
+      docIds: [tgId, linkedUserId, sub.siteUserId || ''].filter(Boolean),
+      telegramId: !isGeneratedWebReferenceId(tgId) ? tgId : undefined,
+      status: 'approved',
+      expiresAt: sub.expiresAt,
+      reviewedBy: 'admin_panel_extend',
+    });
     return res.json({ ok: true, subscriber: sub, linkedUserId });
   });
 
@@ -637,7 +656,7 @@ export function registerAdminRoutes(app: Express): void {
     return res.json({ ok: true, subscriber: sub });
   });
 
-  app.post('/api/admin/subscribers/:tgId/toggle-block', requireAdminAuth, (req: Request, res: Response) => {
+  app.post('/api/admin/subscribers/:tgId/toggle-block', requireAdminAuth, async (req: Request, res: Response) => {
     const tgId = sanitizeString(req.params.tgId, 24).replace(/[^\d]/g, '');
     const state = loadAdminState();
     const sub = state.subscribers[tgId];
@@ -653,6 +672,13 @@ export function registerAdminRoutes(app: Express): void {
       now,
     );
     schedulePersistAdminState();
+    await updatePaymentReceiptStatusInFirestore({
+      docIds: [tgId, linkedUserId, sub.siteUserId || ''].filter(Boolean),
+      telegramId: !isGeneratedWebReferenceId(tgId) ? tgId : undefined,
+      status: sub.status === 'blocked' ? 'rejected' : 'approved',
+      expiresAt: sub.status === 'blocked' ? null : sub.expiresAt,
+      reviewedBy: sub.status === 'blocked' ? 'admin_panel_block' : 'admin_panel_unblock',
+    });
     return res.json({ ok: true, subscriber: sub, linkedUserId });
   });
 
@@ -677,6 +703,13 @@ export function registerAdminRoutes(app: Express): void {
     sub.updatedAt = now;
     const linkedUserId = syncApprovalStateForSubscriber(state, sub, tgId, 'rejected', now);
     schedulePersistAdminState();
+    await updatePaymentReceiptStatusInFirestore({
+      docIds: [tgId, linkedUserId, sub.siteUserId || ''].filter(Boolean),
+      telegramId: !isGeneratedWebReferenceId(tgId) ? tgId : undefined,
+      status: 'rejected',
+      expiresAt: null,
+      reviewedBy: 'admin_panel_reject',
+    });
 
     const subToken = (process.env.TELEGRAM_SUB_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const notifyTgId = getRealTelegramChatId(state, sub, tgId);

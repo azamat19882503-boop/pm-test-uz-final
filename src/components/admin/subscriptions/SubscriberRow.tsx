@@ -43,7 +43,7 @@ export function SubscriberRow({
   onSyncFirestore,
 }: SubscriberRowProps) {
   const hasValidReceiptImg = isValidSafeDataUrl(sub.receiptImageDataUrl, 220_000);
-  const canShowReceipt = Boolean(hasValidReceiptImg || sub.receiptNote || sub.receiptFileId);
+  const canShowReceipt = Boolean(hasValidReceiptImg || sub.receiptNote || sub.receiptFileId || sub.receiptUrl);
   const canSyncFirestore = Boolean(
     onSyncFirestore && linkedApproval && isLikelyFirestoreUid(linkedApproval.userId),
   );

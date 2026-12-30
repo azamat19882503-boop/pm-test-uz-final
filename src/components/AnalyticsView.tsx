@@ -10,15 +10,7 @@ import {
   Target,
   TrendingUp,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { LazyBarChart } from './charts/LazyBarChart.tsx';
 import type { AttemptTimingRecord, ErrorBankItem, Question } from '../types.ts';
 import {
   computePrognosticScore,
@@ -234,31 +226,29 @@ export function AnalyticsView({
             );
           })()}
 
-          <div className="h-52 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={timeDiag.byLevel.map((b) => ({
-                  name: b.label,
-                  "Sizning o‘rtacha (s)": b.avgSeconds,
-                  "Me’yor (s)": b.targetSeconds,
-                }))}
-                margin={{ top: 8, right: 12, left: -16, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E5ECF5" vertical={false} />
-                <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#475569' }} />
-                <YAxis tick={{ fontSize: 11, fill: '#64748B' }} unit="s" />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: 12,
-                    border: '1px solid #DDE6F2',
-                    fontSize: 12,
-                  }}
-                />
-                <Bar dataKey="Sizning o‘rtacha (s)" fill="#2563EB" radius={[6, 6, 0, 0]} maxBarSize={42} />
-                <Bar dataKey="Me’yor (s)" fill="#CBD5E1" radius={[6, 6, 0, 0]} maxBarSize={42} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          <LazyBarChart
+            heightClassName="h-52 w-full"
+            data={timeDiag.byLevel.map((b) => ({
+              name: b.label,
+              "Sizning o‘rtacha (s)": b.avgSeconds,
+              "Me’yor (s)": b.targetSeconds,
+            }))}
+            xAxisKey="name"
+            margin={{ top: 8, right: 12, left: -16, bottom: 4 }}
+            gridStroke="#E5ECF5"
+            xAxisTick={{ fontSize: 12, fill: '#475569' }}
+            yAxisTick={{ fontSize: 11, fill: '#64748B' }}
+            yAxisUnit="s"
+            tooltipContentStyle={{
+              borderRadius: 12,
+              border: '1px solid #DDE6F2',
+              fontSize: 12,
+            }}
+            bars={[
+              { dataKey: 'Sizning o‘rtacha (s)', fill: '#2563EB', radius: [6, 6, 0, 0], maxBarSize: 42 },
+              { dataKey: 'Me’yor (s)', fill: '#CBD5E1', radius: [6, 6, 0, 0], maxBarSize: 42 },
+            ]}
+          />
           </div>
         </section>
       </div>

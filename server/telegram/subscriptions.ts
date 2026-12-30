@@ -22,6 +22,10 @@ import {
 import { extractBearerToken, verifyFirebaseIdToken } from '../firebaseToken.js';
 import { getDefaultSiteUrl } from '../platformConfig.js';
 import { buildTelegramWebAppLaunchUrl } from './authHelpers.js';
+import {
+  savePaymentReceiptToFirestore,
+  updatePaymentReceiptStatusInFirestore,
+} from './receiptStore.js';
 
 const SHORT_CALLBACK_KEYS = new Map<string, string>();
 export const DEFAULT_WEB_APP_URL = getDefaultSiteUrl();
@@ -586,6 +590,17 @@ export async function activateApprovedSubscription(
   }
   flushPersistAdminState();
 
+  await updatePaymentReceiptStatusInFirestore({
+    docIds: [userId, tgId].filter(Boolean),
+    telegramId: tgId || undefined,
+    status: 'approved',
+    tariff: plan,
+    days,
+    amount: PLAN_PRICES[plan],
+    expiresAt: subscriptionEndDate,
+    reviewedBy: approvedBy,
+  });
+
   if (botToken && tgId) {
     const envAppUrl = (process.env.APP_URL || '').trim();
     const baseTargetUrl =
@@ -706,6 +721,27 @@ export async function forwardWebReceiptToSubBot(opts: {
     updatedAt: now,
   };
   schedulePersistAdminState();
+
+  await savePaymentReceiptToFirestore({
+    id: approvalKey,
+    userId: approvalKey,
+    telegramId: hasRealTelegramId ? opts.referenceId : prevAppr?.telegramChatId || linkedTgId || opts.referenceId,
+    siteUserId: opts.siteUserId,
+    fullName: opts.fullName,
+    username: opts.username || prevAppr?.username || '',
+    contact: opts.contact,
+    tariff: opts.plan,
+    days,
+    amount: opts.amountUzs,
+    status: 'pending',
+    fileId: prevAppr?.receiptFileId || existingSub?.receiptFileId || '',
+    receiptNote: opts.state.pendingApprovals[approvalKey].receiptNote || '',
+    source: 'web',
+    hasInlineImage: Boolean(opts.receiptImageDataUrl),
+    expiresAt: opts.state.pendingApprovals[approvalKey].subscriptionEndDate ?? null,
+    createdAtMs: prevAppr?.createdAt || now,
+    updatedAtMs: now,
+  });
 
   if (!botToken) {
     console.warn('Web receipt saved, but neither TELEGRAM_SUB_BOT_TOKEN nor TELEGRAM_BOT_TOKEN is configured.');
@@ -835,6 +871,14 @@ export async function rejectPendingSubscription(
   }
   schedulePersistAdminState();
 
+  await updatePaymentReceiptStatusInFirestore({
+    docIds: [userId, tgId].filter(Boolean),
+    telegramId: tgId || undefined,
+    status: 'rejected',
+    expiresAt: null,
+    reviewedBy: rejectedBy,
+  });
+
   if (botToken && tgId) {
     await callTelegramApi(botToken, 'sendMessage', {
       chat_id: tgId,
@@ -937,6 +981,27 @@ export async function handleReceiptPhotoMessage(
     updatedAt: now,
   };
   flushPersistAdminState();
+
+  await savePaymentReceiptToFirestore({
+    id: approvalKey,
+    userId: approvalKey,
+    telegramId: tgId,
+    siteUserId: linkedUserId || undefined,
+    fullName,
+    username,
+    contact: existing?.contact,
+    tariff: prevAppr?.plan || paidPlan,
+    days: prevAppr?.days || days,
+    amount: prevAppr?.amountUzs || PLAN_PRICES[paidPlan],
+    status: 'pending',
+    fileId,
+    receiptNote: state.pendingApprovals[approvalKey].receiptNote || '',
+    source: 'telegram',
+    hasInlineImage: false,
+    expiresAt: state.pendingApprovals[approvalKey].subscriptionEndDate ?? null,
+    createdAtMs: prevAppr?.createdAt || now,
+    updatedAtMs: now,
+  });
 
   if (botToken) {
     await callTelegramApi(botToken, 'sendMessage', {

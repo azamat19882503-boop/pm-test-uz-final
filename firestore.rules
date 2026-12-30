@@ -282,6 +282,42 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidPaymentReceipt(data) {
+      return data.keys().hasAll([
+        'id', 'userId', 'telegramId', 'fullName', 'tariff', 'days', 'amount',
+        'status', 'source', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'userId', 'telegramId', 'siteUserId', 'fullName', 'username',
+        'contact', 'tariff', 'plan', 'days', 'amount', 'amountUzs', 'status',
+        'fileId', 'receiptUrl', 'receiptNote', 'source', 'hasInlineImage',
+        'expiresAt', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isStr(data.userId, 1, 128) &&
+      isStr(data.telegramId, 0, 64) &&
+      (!('siteUserId' in data) || isStr(data.siteUserId, 0, 128)) &&
+      isStr(data.fullName, 1, 100) &&
+      (!('username' in data) || isStr(data.username, 0, 60)) &&
+      (!('contact' in data) || isStr(data.contact, 0, 80)) &&
+      data.tariff in ['1d', '30d', '90d', '180d', '365d', 'unlimited'] &&
+      (!('plan' in data) || data.plan in ['1d', '30d', '90d', '180d', '365d', 'unlimited']) &&
+      isIntIn(data.days, 0, 3650) &&
+      isIntIn(data.amount, 0, 100000000) &&
+      (!('amountUzs' in data) || isIntIn(data.amountUzs, 0, 100000000)) &&
+      data.status in ['pending', 'approved', 'rejected'] &&
+      (!('fileId' in data) || isStr(data.fileId, 0, 200)) &&
+      (!('receiptUrl' in data) || isStr(data.receiptUrl, 0, 400)) &&
+      (!('receiptNote' in data) || isStr(data.receiptNote, 0, 320)) &&
+      data.source in ['telegram', 'web'] &&
+      (!('hasInlineImage' in data) || data.hasInlineImage is bool) &&
+      (!('expiresAt' in data) || data.expiresAt == null || (data.expiresAt is int && data.expiresAt >= 0)) &&
+      (!('reviewedBy' in data) || isStr(data.reviewedBy, 0, 120)) &&
+      (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // --- 1. Curriculum question bank ---
     match /questions/{questionId} {
       allow get: if isValidId(questionId) && (existing().status == 'published' || isAdmin());
@@ -516,6 +552,30 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(activityId) && isAdmin();
+    }
+
+    // --- 10. Payment receipts (strictly admin-only; bot writes via server Admin SDK) ---
+    match /paymentReceipts/{receiptId} {
+      allow get: if isValidId(receiptId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(receiptId) &&
+        isValidPaymentReceipt(incoming()) &&
+        incoming().id == receiptId &&
+        isFreshTimestamps(incoming()) &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(receiptId) &&
+        isValidPaymentReceipt(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        onlyChanged([
+          'status', 'tariff', 'plan', 'days', 'amount', 'amountUzs',
+          'reviewedBy', 'reviewedAt', 'expiresAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(receiptId) && isAdmin();
     }
   }
 }
