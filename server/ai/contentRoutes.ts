@@ -1,19 +1,87 @@
 import type { Express, Request, Response } from 'express';
 import { sanitizeString } from '../shared.js';
 import {
-  ai,
   AI_CLONE_BATCH_TIMEOUT_MS,
   AI_CLONE_TIMEOUT_MS,
   AI_STUDY_PLAN_TIMEOUT_MS,
   AI_TIMEOUT_MSG_UZ,
   AI_WEEKLY_REPORT_TIMEOUT_MS,
+  createTextInteractionWithFallback,
   getApiErrorMessage,
   hasConfiguredGeminiKey,
-  MODEL_NAME,
-  runWithTimeout,
   stripJsonCodeFences,
-  STUDY_PLAN_MODEL_NAME,
 } from './shared.js';
+
+function buildFallbackStudyPlan(opts: {
+  studentName: string;
+  daysLeft: number;
+  dailyMinutes: number;
+  irtLevel: string;
+  weakTopics: string[];
+}) {
+  const topics =
+    opts.weakTopics.length > 0
+      ? opts.weakTopics
+      : ['Matematik masalalar', 'Mantiqiy ketma-ketlik', 'Fazoviy fikrlash'];
+  const pickTopic = (idx: number) => topics[idx % topics.length];
+  const shortMin = Math.max(15, Math.round(opts.dailyMinutes * 0.7));
+  const examMin = Math.min(120, Math.round(opts.dailyMinutes * 1.1));
+
+  return {
+    summary: `${opts.studentName} uchun ${opts.daysLeft} kun qolganini va ${opts.irtLevel} darajani hisobga olgan 7 kunlik standart reja (${opts.dailyMinutes} daq/kun).`,
+    days: [
+      {
+        day: 'Dushanba',
+        focus: pickTopic(0),
+        minutes: opts.dailyMinutes,
+        modeLabel: 'Skill Tree',
+        task: `${pickTopic(0)} bo‘yicha 10 ta asosiy mashqni yechib, qoidani mustahkamlang.`,
+      },
+      {
+        day: 'Seshanba',
+        focus: 'Tezkor hisob',
+        minutes: shortMin,
+        modeLabel: 'Tezkor hisob',
+        task: 'Og‘zaki hisob va foiz/kasr misollarini vaqtga qarshi bajaring.',
+      },
+      {
+        day: 'Chorshanba',
+        focus: pickTopic(1),
+        minutes: opts.dailyMinutes,
+        modeLabel: 'Dinamik generator',
+        task: `${pickTopic(1)} mavzusidan 8–10 ta o‘xshash namuna masala ishlang.`,
+      },
+      {
+        day: 'Payshanba',
+        focus: 'Fazoviy mantiq',
+        minutes: shortMin,
+        modeLabel: 'Fazoviy 3D',
+        task: 'Kub yoyilmasi, simmetriya va shakllar burilishiga oid mashqlar bajaring.',
+      },
+      {
+        day: 'Juma',
+        focus: pickTopic(2),
+        minutes: opts.dailyMinutes,
+        modeLabel: 'Xatolar savatchasi',
+        task: `Oldin xato qilingan va ${pickTopic(2)} savollarini qayta yechib tekshiring.`,
+      },
+      {
+        day: 'Shanba',
+        focus: 'OMR va tezlik',
+        minutes: opts.dailyMinutes,
+        modeLabel: 'OMR',
+        task: 'Javob varaqasini vaqt me’yorida toza va xatosiz to‘ldirishni mashq qiling.',
+      },
+      {
+        day: 'Yakshanba',
+        focus: 'Yengil nazorat',
+        minutes: examMin,
+        modeLabel: 'Mock-olimpiada',
+        task: 'Qisqa sinov imtihonini yechib, natijani ota-ona bilan muhokama qiling.',
+      },
+    ],
+  };
+}
 
 export function registerContentRoutes(app: Express): void {
   // 2. Spaced Repetition "AI Namuna" (AI Clone) generator for 2-minute warmup
@@ -34,49 +102,48 @@ export function registerContentRoutes(app: Express): void {
         return res.status(400).json({ error: 'Asl savol matni yuborilmagan.' });
       }
 
-      const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
-            model: MODEL_NAME,
-            input: [
-              `Fan: ${subject}, Mavzu: ${topic}, Qiyinlik: ${difficulty}`,
-              `Asl savol: ${originalPrompt}`,
-              '',
-              "Yuqoridagi savolning 'namunasini' (xuddi shu mantiqiy usul yoki qoidani tekshiradigan, lekin sonlari/voqeasi yangi bo'lgan o'xshash savol) tuzib ber.",
-              "4 ta aniq javob varianti bo'lsin va ulardan faqat bittasi to'g'ri bo'lsin.",
-            ].join('\n'),
-            system_instruction:
-              "Sen Prezident maktabi Cambridge Assessment savol tuzuvchisisan. 3–4-sinf o'quvchisi uchun aniq, mantiqan bexato, hayotiy namuna savol yarat. Faqat o'zbek tilida (ingliz tili savoli bo'lsa shart o'zbekcha yoki inglizcha qisqa matn bo'lsin).",
-            generation_config: { thinking_level: 'low' },
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  prompt: { type: 'string', description: 'Namuna savol matni.' },
-                  options: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: 'Aynan 4 ta javob varianti.',
-                  },
-                  correctIndex: {
-                    type: 'integer',
-                    description: "To'g'ri javob indeksi (0, 1, 2 yoki 3).",
-                  },
-                  explanation: {
-                    type: 'string',
-                    description: 'Bolalar tilida qisqa tushuntirish.',
-                  },
+      const { interaction } = await createTextInteractionWithFallback({
+        route: '/api/ai/clone',
+        params: {
+          input: [
+            `Fan: ${subject}, Mavzu: ${topic}, Qiyinlik: ${difficulty}`,
+            `Asl savol: ${originalPrompt}`,
+            '',
+            "Yuqoridagi savolning 'namunasini' (xuddi shu mantiqiy usul yoki qoidani tekshiradigan, lekin sonlari/voqeasi yangi bo'lgan o'xshash savol) tuzib ber.",
+            "4 ta aniq javob varianti bo'lsin va ulardan faqat bittasi to'g'ri bo'lsin.",
+          ].join('\n'),
+          system_instruction:
+            "Sen Prezident maktabi Cambridge Assessment savol tuzuvchisisan. 3–4-sinf o'quvchisi uchun aniq, mantiqan bexato, hayotiy namuna savol yarat. Faqat o'zbek tilida (ingliz tili savoli bo'lsa shart o'zbekcha yoki inglizcha qisqa matn bo'lsin).",
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                prompt: { type: 'string', description: 'Namuna savol matni.' },
+                options: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'Aynan 4 ta javob varianti.',
                 },
-                required: ['prompt', 'options', 'correctIndex', 'explanation'],
+                correctIndex: {
+                  type: 'integer',
+                  description: "To'g'ri javob indeksi (0, 1, 2 yoki 3).",
+                },
+                explanation: {
+                  type: 'string',
+                  description: 'Bolalar tilida qisqa tushuntirish.',
+                },
               },
+              required: ['prompt', 'options', 'correctIndex', 'explanation'],
             },
-          }),
-        AI_CLONE_TIMEOUT_MS,
-        AI_TIMEOUT_MSG_UZ,
-      );
+          },
+        },
+        timeoutMs: AI_CLONE_TIMEOUT_MS,
+        timeoutMessage: AI_TIMEOUT_MSG_UZ,
+        requireNonEmptyText: true,
+      });
 
       const rawJson = interaction.output_text?.trim();
       if (!rawJson) {
@@ -124,8 +191,12 @@ export function registerContentRoutes(app: Express): void {
       });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/clone error:', err);
-      return res.status(mapped.status).json({ error: mapped.message });
+      console.error('/api/ai/clone error:', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
     }
   });
 
@@ -156,19 +227,18 @@ export function registerContentRoutes(app: Express): void {
         "Ota-onaning Telegramiga yakshanba kuni yuboriladigan samimiy, qisqa va amaliy haftalik hisobot matnini o'zbek tilida yozib ber. Natijalarni maqta, zaif fanni yumshoq qilib ayt va kelasi hafta uchun 2 ta oddiy uy tavsiyasi ber. 150 so'zdan oshmasin.",
       ].join('\n');
 
-      const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
-            model: MODEL_NAME,
-            input,
-            system_instruction:
-              "Sen PM-Ustoz ta'lim platformasining ota-onalar bilan muloqot koordinatorisan. Rasmiy emas, samimiy, ishonchli va aniq o'zbek lotin tilida Telegram xabari yoz. Xabarda sun'iy intellekt, AI yoki avtomatik dastur haqida umuman eslatma.",
-            generation_config: { thinking_level: 'low' },
-            store: false,
-          }),
-        AI_WEEKLY_REPORT_TIMEOUT_MS,
-        AI_TIMEOUT_MSG_UZ,
-      );
+      const { interaction } = await createTextInteractionWithFallback({
+        route: '/api/ai/weekly-report',
+        params: {
+          input,
+          system_instruction:
+            "Sen PM-Ustoz ta'lim platformasining ota-onalar bilan muloqot koordinatorisan. Rasmiy emas, samimiy, ishonchli va aniq o'zbek lotin tilida Telegram xabari yoz. Xabarda sun'iy intellekt, AI yoki avtomatik dastur haqida umuman eslatma.",
+          store: false,
+        },
+        timeoutMs: AI_WEEKLY_REPORT_TIMEOUT_MS,
+        timeoutMessage: AI_TIMEOUT_MSG_UZ,
+        requireNonEmptyText: true,
+      });
 
       const report = interaction.output_text?.trim();
       if (!report) {
@@ -178,27 +248,33 @@ export function registerContentRoutes(app: Express): void {
       return res.json({ report });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/weekly-report error:', err);
-      return res.status(mapped.status).json({ error: mapped.message });
+      console.error('/api/ai/weekly-report error:', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
     }
   });
 
-  // 5. AI Study Plan Generator (personalized daily schedule)
+  // 5. AI Study Plan Generator (personalized daily schedule with diagnostic fallback template)
   app.post('/api/ai/study-plan', async (req: Request, res: Response) => {
+    const daysLeft = Math.max(7, Math.min(365, Math.floor(Number(req.body?.daysLeft) || 60)));
+    const dailyMinutes = Math.max(15, Math.min(120, Math.floor(Number(req.body?.dailyMinutes) || 30)));
+    const irtLevel = sanitizeString(req.body?.irtLevel, 20) || 'B';
+    const weakTopics = Array.isArray(req.body?.weakTopics)
+      ? req.body.weakTopics.slice(0, 5).map((t: unknown) => sanitizeString(t, 80)).filter(Boolean)
+      : [];
+    const studentName = sanitizeString(req.body?.studentName, 60) || "O'quvchi";
+
     try {
       if (!hasConfiguredGeminiKey()) {
-        return res.status(503).json({
-          error: "Ustoz yordamchisi vaqtincha band. Iltimos, birozdan keyin qayta urinib ko‘ring.",
+        console.warn('/api/ai/study-plan: GEMINI_API_KEY is not configured — returning diagnostic fallback plan.');
+        return res.json({
+          plan: buildFallbackStudyPlan({ studentName, daysLeft, dailyMinutes, irtLevel, weakTopics }),
+          fallback: true,
         });
       }
-
-      const daysLeft = Math.max(7, Math.min(365, Math.floor(Number(req.body?.daysLeft) || 60)));
-      const dailyMinutes = Math.max(15, Math.min(120, Math.floor(Number(req.body?.dailyMinutes) || 30)));
-      const irtLevel = sanitizeString(req.body?.irtLevel, 20) || 'B';
-      const weakTopics = Array.isArray(req.body?.weakTopics)
-        ? req.body.weakTopics.slice(0, 5).map((t: unknown) => sanitizeString(t, 80)).filter(Boolean)
-        : [];
-      const studentName = sanitizeString(req.body?.studentName, 60) || "O'quvchi";
 
       const input = [
         `O'quvchi: ${studentName}`,
@@ -214,54 +290,62 @@ export function registerContentRoutes(app: Express): void {
         '- task: 1 qisqa aniq vazifa (12–15 so‘zgacha).',
       ].join('\n');
 
-      const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
-            model: STUDY_PLAN_MODEL_NAME,
-            input,
-            system_instruction:
-              "Sen Prezident maktabi metodistisan. Faqat ixcham, qisqa JSON qaytar (7 kun: Dushanba–Yakshanba). Yakshanba: yengil Mock-olimpiada va ota-ona tahlili.",
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  summary: { type: 'string', description: '1 qisqa jumla (max 120 belgi).' },
-                  days: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        day: { type: 'string', description: 'Hafta kuni (Dushanba–Yakshanba).' },
-                        focus: { type: 'string', description: '2–4 so‘zlik fokus mavzu.' },
-                        minutes: { type: 'integer', description: 'Daqiqa soni.' },
-                        modeLabel: { type: 'string', description: '1–3 so‘zlik rejim nomi.' },
-                        task: { type: 'string', description: '1 qisqa vazifa (max 15 so‘z).' },
-                      },
-                      required: ['day', 'focus', 'minutes', 'modeLabel', 'task'],
+      const { interaction } = await createTextInteractionWithFallback({
+        route: '/api/ai/study-plan',
+        params: {
+          input,
+          system_instruction:
+            "Sen Prezident maktabi metodistisan. Faqat ixcham, qisqa JSON qaytar (7 kun: Dushanba–Yakshanba). Yakshanba: yengil Mock-olimpiada va ota-ona tahlili.",
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                summary: { type: 'string', description: '1 qisqa jumla (max 120 belgi).' },
+                days: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      day: { type: 'string', description: 'Hafta kuni (Dushanba–Yakshanba).' },
+                      focus: { type: 'string', description: '2–4 so‘zlik fokus mavzu.' },
+                      minutes: { type: 'integer', description: 'Daqiqa soni.' },
+                      modeLabel: { type: 'string', description: '1–3 so‘zlik rejim nomi.' },
+                      task: { type: 'string', description: '1 qisqa vazifa (max 15 so‘z).' },
                     },
+                    required: ['day', 'focus', 'minutes', 'modeLabel', 'task'],
                   },
                 },
-                required: ['summary', 'days'],
               },
+              required: ['summary', 'days'],
             },
-          }),
-        AI_STUDY_PLAN_TIMEOUT_MS,
-        AI_TIMEOUT_MSG_UZ,
-      );
+          },
+        },
+        timeoutMs: AI_STUDY_PLAN_TIMEOUT_MS,
+        timeoutMessage: AI_TIMEOUT_MSG_UZ,
+        requireNonEmptyText: true,
+      });
 
       const raw = interaction.output_text?.trim();
       if (!raw) {
-        return res.status(502).json({ error: "O'quv jadvali tayyorlab bo'lmadi." });
+        console.error('/api/ai/study-plan: Empty output_text — returning diagnostic fallback plan.');
+        return res.json({
+          plan: buildFallbackStudyPlan({ studentName, daysLeft, dailyMinutes, irtLevel, weakTopics }),
+          fallback: true,
+        });
       }
       let parsed: Record<string, unknown> | null = null;
       try {
         const obj = JSON.parse(stripJsonCodeFences(raw));
         if (obj && typeof obj === 'object') parsed = obj as Record<string, unknown>;
       } catch {
-        return res.status(502).json({ error: "O'quv jadvali noto'g'ri JSON formatda qaytdi. Qayta urinib ko'ring." });
+        console.error('/api/ai/study-plan: Invalid JSON from AI — returning diagnostic fallback plan.');
+        return res.json({
+          plan: buildFallbackStudyPlan({ studentName, daysLeft, dailyMinutes, irtLevel, weakTopics }),
+          fallback: true,
+        });
       }
       const rawDays = Array.isArray(parsed?.days) ? parsed.days.slice(0, 7) : [];
       const days = rawDays
@@ -274,6 +358,13 @@ export function registerContentRoutes(app: Express): void {
           task: sanitizeString(item.task, 180),
         }))
         .filter((item) => item.task.length > 0);
+      if (days.length === 0) {
+        console.error('/api/ai/study-plan: Parsed 0 valid days — returning diagnostic fallback plan.');
+        return res.json({
+          plan: buildFallbackStudyPlan({ studentName, daysLeft, dailyMinutes, irtLevel, weakTopics }),
+          fallback: true,
+        });
+      }
       return res.json({
         plan: {
           summary: String(parsed?.summary || '').trim().slice(0, 220),
@@ -282,8 +373,15 @@ export function registerContentRoutes(app: Express): void {
       });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/study-plan error:', err);
-      return res.status(mapped.status).json({ error: mapped.message });
+      console.error('/api/ai/study-plan error (returning diagnostic fallback plan):', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return res.json({
+        plan: buildFallbackStudyPlan({ studentName, daysLeft, dailyMinutes, irtLevel, weakTopics }),
+        fallback: true,
+      });
     }
   });
 
@@ -305,49 +403,48 @@ export function registerContentRoutes(app: Express): void {
         return res.status(400).json({ error: 'Asl savol matni yuborilmagan.' });
       }
 
-      const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
-            model: MODEL_NAME,
-            input: [
-              `Fan: ${subject}, Mavzu: ${topic}, Qiyinlik: ${difficulty}`,
-              `Asl savol: ${originalPrompt}`,
-              '',
-              "Ushbu savolning mantiqiy tuzilishini saqlagan holda, sonlari va hayotiy syujeti o'zgartirilgan AYNAN 3 ta yangi 'namuna' masala tuz.",
-              "Har bir masalada aynan 4 ta javob varianti bo'lsin, bittasi mutlaqo to'g'ri bo'lsin va bolalar tushunadigan qisqa izoh yozilsin.",
-              "Barcha sonli hisob-kitoblarni o'zing tekshir — javob matematik jihatdan 100% bexato bo'lsin.",
-            ].join('\n'),
-            system_instruction:
-              "Sen Prezident maktabi Cambridge Assessment savol tuzuvchisisan. Faqat o'zbek lotin alifbosida (ingliz tili savoli bo'lsa shart o'zbekcha/inglizcha) 3 ta bexato namuna savol yarat.",
-            generation_config: { thinking_level: 'medium' },
-            store: false,
-            response_format: {
-              type: 'text',
-              mime_type: 'application/json',
-              schema: {
-                type: 'object',
-                properties: {
-                  twins: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      properties: {
-                        prompt: { type: 'string' },
-                        options: { type: 'array', items: { type: 'string' } },
-                        correctIndex: { type: 'integer' },
-                        explanation: { type: 'string' },
-                      },
-                      required: ['prompt', 'options', 'correctIndex', 'explanation'],
+      const { interaction } = await createTextInteractionWithFallback({
+        route: '/api/ai/clone-batch',
+        params: {
+          input: [
+            `Fan: ${subject}, Mavzu: ${topic}, Qiyinlik: ${difficulty}`,
+            `Asl savol: ${originalPrompt}`,
+            '',
+            "Ushbu savolning mantiqiy tuzilishini saqlagan holda, sonlari va hayotiy syujeti o'zgartirilgan AYNAN 3 ta yangi 'namuna' masala tuz.",
+            "Har bir masalada aynan 4 ta javob varianti bo'lsin, bittasi mutlaqo to'g'ri bo'lsin va bolalar tushunadigan qisqa izoh yozilsin.",
+            "Barcha sonli hisob-kitoblarni o'zing tekshir — javob matematik jihatdan 100% bexato bo'lsin.",
+          ].join('\n'),
+          system_instruction:
+            "Sen Prezident maktabi Cambridge Assessment savol tuzuvchisisan. Faqat o'zbek lotin alifbosida (ingliz tili savoli bo'lsa shart o'zbekcha/inglizcha) 3 ta bexato namuna savol yarat.",
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                twins: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      prompt: { type: 'string' },
+                      options: { type: 'array', items: { type: 'string' } },
+                      correctIndex: { type: 'integer' },
+                      explanation: { type: 'string' },
                     },
+                    required: ['prompt', 'options', 'correctIndex', 'explanation'],
                   },
                 },
-                required: ['twins'],
               },
+              required: ['twins'],
             },
-          }),
-        AI_CLONE_BATCH_TIMEOUT_MS,
-        AI_TIMEOUT_MSG_UZ,
-      );
+          },
+        },
+        timeoutMs: AI_CLONE_BATCH_TIMEOUT_MS,
+        timeoutMessage: AI_TIMEOUT_MSG_UZ,
+        requireNonEmptyText: true,
+      });
 
       const raw = interaction.output_text?.trim();
       if (!raw) {
@@ -403,8 +500,12 @@ export function registerContentRoutes(app: Express): void {
       return res.json({ twins: validTwins });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/clone-batch error:', err);
-      return res.status(mapped.status).json({ error: mapped.message });
+      console.error('/api/ai/clone-batch error:', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
     }
   });
 }

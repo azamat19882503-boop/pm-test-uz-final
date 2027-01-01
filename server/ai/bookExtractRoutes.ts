@@ -1,11 +1,9 @@
 import type { Express, Request, Response } from 'express';
 import { sanitizeString } from '../shared.js';
 import {
-  ai,
-  BOOK_EXTRACT_MODEL_NAME,
+  createTextInteractionWithFallback,
   getApiErrorMessage,
   hasConfiguredGeminiKey,
-  runWithTimeout,
   stripJsonCodeFences,
 } from './shared.js';
 
@@ -130,33 +128,34 @@ export function registerBookExtractRoutes(app: Express): void {
 
         try {
           const pageTimeoutMs = Math.min(BOOK_EXTRACT_PAGE_TIMEOUT_MS, remainingMs);
-          const interaction = await runWithTimeout(
-            () =>
-              ai.interactions.create({
-                model: BOOK_EXTRACT_MODEL_NAME,
-                input: [
-                  {
-                    type: 'image',
-                    mime_type: mimeType,
-                    data: base64,
-                  },
-                  {
-                    type: 'text',
-                    text: extractPrompt,
-                  },
-                ],
-                system_instruction:
-                  'Kitob sahifasidan test savollarini qisqa va aniq JSON qilib ajrat. Faqat o‘zbek lotin (ingliz tili matnlari aslida). Chizmani sodda SVG yoki [ymin,xmin,ymax,xmax] cropBox qilib ber.',
-                store: false,
-                response_format: {
-                  type: 'text',
-                  mime_type: 'application/json',
-                  schema,
+          const { interaction } = await createTextInteractionWithFallback({
+            route: '/api/ai/extract-book-questions',
+            params: {
+              input: [
+                {
+                  type: 'image',
+                  mime_type: mimeType,
+                  data: base64,
                 },
-              }),
-            pageTimeoutMs,
-            'Sahifa tahlili vaqtdan oshib ketdi. Kichikroq yoki tiniqroq rasm bilan qayta urinib ko‘ring.',
-          );
+                {
+                  type: 'text',
+                  text: extractPrompt,
+                },
+              ],
+              system_instruction:
+                'Kitob sahifasidan test savollarini qisqa va aniq JSON qilib ajrat. Faqat o‘zbek lotin (ingliz tili matnlari aslida). Chizmani sodda SVG yoki [ymin,xmin,ymax,xmax] cropBox qilib ber.',
+              store: false,
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema,
+              },
+            },
+            timeoutMs: pageTimeoutMs,
+            timeoutMessage:
+              'Sahifa tahlili vaqtdan oshib ketdi. Kichikroq yoki tiniqroq rasm bilan qayta urinib ko‘ring.',
+            requireNonEmptyText: true,
+          });
 
           const rawText = interaction.output_text?.trim();
           if (!rawText) {
@@ -227,7 +226,11 @@ export function registerBookExtractRoutes(app: Express): void {
           }
         } catch (pageErr) {
           const mapped = getApiErrorMessage(pageErr, true);
-          console.error(`extract-book-questions page ${i + 1} error:`, pageErr);
+          console.error(`extract-book-questions page ${i + 1} error:`, {
+            status: mapped.status,
+            debug: mapped.debug,
+            message: mapped.message,
+          });
           if (
             mapped.status === 401 ||
             mapped.status === 403 ||
@@ -235,7 +238,9 @@ export function registerBookExtractRoutes(app: Express): void {
             mapped.status === 429 ||
             (mapped.status === 504 && extracted.length === 0 && rawImages.length === 1)
           ) {
-            return res.status(mapped.status).json({ error: mapped.message, questions: extracted });
+            return res
+              .status(mapped.status)
+              .json({ error: mapped.message, debug: mapped.debug, questions: extracted });
           }
           errors.push(`${i + 1}-sahifani tahlil qilishda xatolik: ${mapped.message}`);
         }
@@ -244,8 +249,12 @@ export function registerBookExtractRoutes(app: Express): void {
       return res.json({ questions: extracted, errors });
     } catch (err) {
       const mapped = getApiErrorMessage(err, true);
-      console.error('/api/ai/extract-book-questions error:', err);
-      return res.status(mapped.status).json({ error: mapped.message });
+      console.error('/api/ai/extract-book-questions error:', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: mapped.message,
+      });
+      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
     }
   });
 }

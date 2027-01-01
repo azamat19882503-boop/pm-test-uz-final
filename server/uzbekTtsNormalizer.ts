@@ -3,20 +3,39 @@
  * text-to-speech pronunciation tailored to 3rd–4th grade students.
  */
 
-const EXACT_PERCENT_MAP: Record<string, string> = {
-  '0': 'nol foiz',
-  '10': 'o‘n foiz',
-  '20': 'yigirma foiz',
-  '25': 'yigirma besh foiz',
-  '30': 'o‘ttiz foiz',
-  '40': 'qirq foiz',
-  '50': 'ellik foiz',
-  '60': 'oltmish foiz',
-  '70': 'yetmish foiz',
-  '75': 'yetmish besh foiz',
-  '80': 'sakson foiz',
-  '90': 'to‘qson foiz',
-  '100': 'yuz foiz',
+const UZ_ONES = [
+  '',
+  'bir',
+  'ikki',
+  'uch',
+  'to‘rt',
+  'besh',
+  'olti',
+  'yetti',
+  'sakkiz',
+  'to‘qqiz',
+] as const;
+
+const UZ_TENS = [
+  '',
+  'o‘n',
+  'yigirma',
+  'o‘ttiz',
+  'qirq',
+  'ellik',
+  'oltmish',
+  'yetmish',
+  'sakson',
+  'to‘qson',
+] as const;
+
+const DECIMAL_DENOMINATORS: Record<number, string> = {
+  1: 'o‘ndan',
+  2: 'yuzdan',
+  3: 'mingdan',
+  4: 'o‘n mingdan',
+  5: 'yuz mingdan',
+  6: 'milliondan',
 };
 
 const ORDINAL_UZ_MAP: Record<string, string> = {
@@ -28,6 +47,104 @@ const ORDINAL_UZ_MAP: Record<string, string> = {
 };
 
 const APOSTROPHE_CHARS = "['’‘`´′ʻʼ]";
+
+function threeDigitsToUzbek(n: number): string {
+  const parts: string[] = [];
+  const hundreds = Math.floor(n / 100);
+  const rest = n % 100;
+  const tens = Math.floor(rest / 10);
+  const ones = rest % 10;
+
+  if (hundreds > 0) {
+    parts.push(hundreds === 1 ? 'yuz' : `${UZ_ONES[hundreds]} yuz`);
+  }
+  if (tens > 0) {
+    parts.push(UZ_TENS[tens]);
+  }
+  if (ones > 0) {
+    parts.push(UZ_ONES[ones]);
+  }
+  return parts.join(' ');
+}
+
+function integerToUzbekWords(n: number): string {
+  if (n === 0) return 'nol';
+  if (n === 1_000_000) return 'bir million';
+  if (n < 0 || n > 1_000_000 || !Number.isInteger(n)) {
+    return String(n);
+  }
+
+  const parts: string[] = [];
+  const thousands = Math.floor(n / 1000);
+  const remainder = n % 1000;
+
+  if (thousands > 0) {
+    parts.push(thousands === 1 ? 'ming' : `${threeDigitsToUzbek(thousands)} ming`);
+  }
+  if (remainder > 0) {
+    parts.push(threeDigitsToUzbek(remainder));
+  }
+  return parts.join(' ');
+}
+
+function decimalPartsToUzbekWords(intStr: string, fracStr: string): string {
+  const intVal = Number(intStr);
+  if (!Number.isFinite(intVal) || intVal < 0 || intVal > 1_000_000) {
+    return `${intStr}.${fracStr}`;
+  }
+
+  // Strip trailing zeros if the fractional part is all zeros (e.g. 5.00 -> besh)
+  if (/^0+$/.test(fracStr)) {
+    return integerToUzbekWords(intVal);
+  }
+
+  const trimmedFrac = fracStr.replace(/0+$/, '');
+  const intWords = integerToUzbekWords(intVal);
+  const denominator = DECIMAL_DENOMINATORS[trimmedFrac.length];
+
+  if (denominator) {
+    const fracVal = Number(trimmedFrac);
+    if (Number.isFinite(fracVal) && fracVal <= 1_000_000) {
+      return `${intWords} butun ${denominator} ${integerToUzbekWords(fracVal)}`;
+    }
+  }
+
+  const digitByDigit = fracStr
+    .split('')
+    .map((d) => integerToUzbekWords(Number(d)))
+    .join(' ');
+  return `${intWords} butun ${digitByDigit}`;
+}
+
+/**
+ * Converts integers and decimals in the range [0, 1 000 000]
+ * (or negative numbers in [-1 000 000, 0)) into fluent Uzbek words.
+ */
+export function numberToUzbekWords(value: number): string {
+  if (!Number.isFinite(value)) return String(value);
+  if (value < 0) {
+    const abs = Math.abs(value);
+    if (abs > 1_000_000) return String(value);
+    return `minus ${numberToUzbekWords(abs)}`;
+  }
+  if (value > 1_000_000) return String(value);
+  if (Number.isInteger(value)) {
+    return integerToUzbekWords(value);
+  }
+
+  const str = String(value);
+  if (!str.includes('.') || str.includes('e') || str.includes('E')) {
+    return str;
+  }
+  const [intStr, fracStr] = str.split('.');
+  return decimalPartsToUzbekWords(intStr, fracStr);
+}
+
+function toUzbekOrdinalWord(numWord: string): string {
+  const trimmed = numWord.trim();
+  if (!trimmed) return trimmed;
+  return /[aeiou]$/i.test(trimmed) ? `${trimmed}nchi` : `${trimmed}inchi`;
+}
 
 function normalizeUzbekApostrophes(text: string): string {
   // First normalize o'/g' modifier apostrophe to standard Uzbek left single quote (U+2018)
@@ -74,6 +191,46 @@ function stripMarkdownAndNoise(text: string): string {
     .replace(/\n/g, '. ');
 }
 
+function convertNumbersToUzbekWords(text: string): string {
+  let out = text;
+
+  // Space-grouped numbers up to 1 000 000 (e.g., "1 000 000", "12 500", "1 250")
+  out = out.replace(
+    /(?<![\d.,])\d{1,3}(?:[\s\u00A0]\d{3})+(?![\d])/g,
+    (match) => {
+      const compact = match.replace(/[\s\u00A0]/g, '');
+      const val = Number(compact);
+      if (Number.isInteger(val) && val >= 0 && val <= 1_000_000) {
+        return integerToUzbekWords(val);
+      }
+      return match;
+    },
+  );
+
+  // Decimal numbers with dot or comma (no space around separator), e.g., 3.5 or 3,5
+  out = out.replace(
+    /(?<![\d.,])(\d+)[.,](\d+)(?![\d])/g,
+    (match, intStr: string, fracStr: string) => {
+      const intVal = Number(intStr);
+      if (Number.isFinite(intVal) && intVal >= 0 && intVal <= 1_000_000) {
+        return decimalPartsToUzbekWords(intStr, fracStr);
+      }
+      return match;
+    },
+  );
+
+  // Whole integers in [0, 1 000 000]
+  out = out.replace(/(?<![\d])\d+(?![\d])/g, (match) => {
+    const val = Number(match);
+    if (Number.isInteger(val) && val >= 0 && val <= 1_000_000) {
+      return integerToUzbekWords(val);
+    }
+    return match;
+  });
+
+  return out;
+}
+
 function normalizeMathAndUnits(text: string): string {
   let out = text;
 
@@ -85,52 +242,76 @@ function normalizeMathAndUnits(text: string): string {
     .replace(/¼/g, ' to‘rtdan bir ')
     .replace(/¾/g, ' to‘rtdan uch ');
 
-  // Percentages: 100% -> yuz foiz, 25% -> yigirma besh foiz, 17% -> 17 foiz
-  out = out.replace(/(\d+)\s*%/g, (_m, num: string) => {
-    return EXACT_PERCENT_MAP[num] || `${num} foiz`;
-  });
+  // Percentages: keep digits so convertNumbersToUzbekWords renders them naturally
+  out = out.replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 foiz');
 
-  // Arrows
+  // Arrows (before replacing `-` and `=`)
   out = out.replace(/(?:=>|->|→|⇒)/g, ', demak, ');
 
-  // Multiple choice shorthand A/B/C/D
+  // Multiple choice shorthand A/B/C/D (before replacing `/`)
   out = out.replace(/\bA\s*\/\s*B\s*\/\s*C\s*\/\s*D\b/g, 'A, B, C yoki D');
 
-  // Grade ranges like 3-4-sinf or 3–4-sinf
-  out = out.replace(/(\d)\s*[–—-]\s*(\d)-?sinf\b/gi, '$1 va $2-sinf');
-
-  // Common step numbering like "1)" or "1-qadam"
-  out = out.replace(/(^|[.!?]\s*)([1-5])\)\s+/g, (_m, prefix: string, n: string) => {
-    return `${prefix}${ORDINAL_UZ_MAP[n] || `${n}-`}: `;
+  // Grade ranges like 3-4-sinf or 3–4-sinf (before replacing `-`)
+  out = out.replace(/(\d+)\s*[–—-]\s*(\d+)-?sinf\b/gi, (_m, a: string, b: string) => {
+    const first = integerToUzbekWords(Number(a));
+    const second = toUzbekOrdinalWord(integerToUzbekWords(Number(b)));
+    return `${first} va ${second} sinf`;
   });
+
+  // Common step numbering like "1)"
+  out = out.replace(/(^|[.!?]\s*)([1-5])\)\s+/g, (_m, prefix: string, n: string) => {
+    return `${prefix}${ORDINAL_UZ_MAP[n] || toUzbekOrdinalWord(integerToUzbekWords(Number(n)))}: `;
+  });
+
+  // Common Uzbek ordinals like "3-sinf", "2-qadam", "5-kun", "1-bob"
+  out = out.replace(
+    /(\d+)-(sinf|qadam|kun|bob|bet|sahifa|masala|misol|qism|tur|daraja|o[‘'’`]?rin|joy|guruh|raqam|variant)\b/gi,
+    (_m, n: string, noun: string) => {
+      const val = Number(n);
+      if (Number.isInteger(val) && val >= 0 && val <= 1_000_000) {
+        return `${toUzbekOrdinalWord(integerToUzbekWords(val))} ${noun}`;
+      }
+      return _m;
+    },
+  );
 
   // Temperature and degrees
   out = out
-    .replace(/(\d+)\s*°\s*C\b/gi, '$1 gradus Selsiy')
-    .replace(/(\d+)\s*°/g, '$1 gradus');
+    .replace(/(\d+(?:[.,]\d+)?)\s*°\s*C\b/gi, '$1 gradus Selsiy')
+    .replace(/(\d+(?:[.,]\d+)?)\s*°/g, '$1 gradus');
 
   // Square units after numbers (do not use \b after ² since ² is not a word char)
   out = out
-    .replace(/(\d+)\s*km²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat kilometr')
-    .replace(/(\d+)\s*km2\b/gi, '$1 kvadrat kilometr')
-    .replace(/(\d+)\s*m²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat metr')
-    .replace(/(\d+)\s*m2\b/gi, '$1 kvadrat metr')
-    .replace(/(\d+)\s*dm²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat detsimetr')
-    .replace(/(\d+)\s*dm2\b/gi, '$1 kvadrat detsimetr')
-    .replace(/(\d+)\s*(?:sm²|cm²)(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat santimetr')
-    .replace(/(\d+)\s*(?:sm2|cm2)\b/gi, '$1 kvadrat santimetr')
-    .replace(/(\d+)\s*mm²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat millimetr')
-    .replace(/(\d+)\s*mm2\b/gi, '$1 kvadrat millimetr');
+    .replace(/(\d+(?:[.,]\d+)?)\s*km²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat kilometr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*km2\b/gi, '$1 kvadrat kilometr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*m²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat metr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*m2\b/gi, '$1 kvadrat metr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*dm²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat detsimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*dm2\b/gi, '$1 kvadrat detsimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:sm²|cm²)(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat santimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:sm2|cm2)\b/gi, '$1 kvadrat santimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*mm²(?=$|[\s.,!?;:)\]])/gi, '$1 kvadrat millimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*mm2\b/gi, '$1 kvadrat millimetr');
 
-  // Length / mass / volume units after numbers
+  // Length / mass / volume / time units after numbers
   out = out
-    .replace(/(\d+)\s*km\b/gi, '$1 kilometr')
-    .replace(/(\d+)\s*(?:sm|cm)\b/gi, '$1 santimetr')
-    .replace(/(\d+)\s*dm\b/gi, '$1 detsimetr')
-    .replace(/(\d+)\s*mm\b/gi, '$1 millimetr')
-    .replace(/(\d+)\s*kg\b/gi, '$1 kilogramm')
-    .replace(/(\d+)\s*ml\b/gi, '$1 millilitr')
-    .replace(/(\d+)\s*UZS\b/gi, '$1 so‘m');
+    .replace(/(\d+(?:[.,]\d+)?)\s*km\b/gi, '$1 kilometr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:sm|cm)\b/gi, '$1 santimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*dm\b/gi, '$1 detsimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*mm\b/gi, '$1 millimetr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*m\b/g, '$1 metr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*kg\b/gi, '$1 kilogramm')
+    .replace(/(\d+(?:[.,]\d+)?)\s*g\b/g, '$1 gramm')
+    .replace(/(\d+(?:[.,]\d+)?)\s*ml\b/gi, '$1 millilitr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*l\b/g, '$1 litr')
+    .replace(/(\d+(?:[.,]\d+)?)\s*soat\b/gi, '$1 soat')
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:daq|min)\b/gi, '$1 daqiqa')
+    .replace(/(\d+(?:[.,]\d+)?)\s*(?:sek|s)\b/g, '$1 soniya')
+    .replace(/(\d+(?:[.,]\d+)?)\s*UZS\b/gi, '$1 so‘m');
+
+  // Unit names that may precede an operator like "5 metr - 2 metr = 3 metr"
+  const UNIT_PATTERN =
+    '(?:\\d|kilometr|santimetr|detsimetr|millimetr|metr|kilogramm|gramm|millilitr|litr|soat|daqiqa|soniya|foiz|gradus|so‘m)';
 
   // Math comparison & operation symbols
   out = out
@@ -138,17 +319,24 @@ function normalizeMathAndUnits(text: string): string {
     .replace(/≤/g, ' kichik yoki teng ')
     .replace(/≥/g, ' katta yoki teng ')
     .replace(/±/g, ' plus minus ')
-    .replace(/×/g, ' ko‘paytirish ')
-    .replace(/÷/g, ' bo‘lish ')
-    .replace(/(\d)\s*\*\s*(\d)/g, '$1 ko‘paytirish $2')
-    .replace(/(\d)\s*:\s*(\d)(?=\s|$|[.,=!?])/g, '$1 bo‘lish $2')
+    .replace(/×/g, ' ko‘paytiruv ')
+    .replace(/÷/g, ' bo‘luv ')
+    .replace(new RegExp(`(${UNIT_PATTERN})\\s*\\*\\s*(?=\\d)`, 'gi'), '$1 ko‘paytiruv ')
+    .replace(/\s+\*\s+/g, ' ko‘paytiruv ')
+    .replace(new RegExp(`(${UNIT_PATTERN})\\s*\\/\\s*(?=\\d)`, 'gi'), '$1 bo‘luv ')
+    .replace(/\s+\/\s+/g, ' bo‘luv ')
+    .replace(new RegExp(`(${UNIT_PATTERN})\\s*:\\s*(?=\\d)`, 'gi'), '$1 bo‘luv ')
     .replace(/=/g, ' teng ')
-    .replace(/\+/g, ' qo‘shish ')
-    .replace(/(\d)\s*−\s*(\d)/g, '$1 ayirish $2')
-    .replace(/(\d)\s+[-–—]\s+(\d)/g, '$1 ayirish $2')
-    .replace(/(\d)\s*[–—-]\s*(\d)/g, '$1 dan $2 gacha')
-    .replace(/(\d)\s*<\s*(\d)/g, '$1 kichik $2')
-    .replace(/(\d)\s*>\s*(\d)/g, '$1 katta $2');
+    .replace(/\+/g, ' qo‘shuv ')
+    .replace(/−/g, ' ayiruv ')
+    .replace(new RegExp(`(${UNIT_PATTERN})\\s*-\\s*(?=\\d)`, 'gi'), '$1 ayiruv ')
+    .replace(/(\d)\s+[–—]\s+(?=\d)/g, '$1 ayiruv ')
+    .replace(/(\d+)\s*[–—]\s*(\d+)/g, '$1 dan $2 gacha')
+    .replace(new RegExp(`(${UNIT_PATTERN})\\s*<\\s*(?=\\d)`, 'gi'), '$1 kichik ')
+    .replace(new RegExp(`(${UNIT_PATTERN})\\s*>\\s*(?=\\d)`, 'gi'), '$1 katta ');
+
+  // Convert remaining standalone numbers (0 .. 1 000 000, integers & decimals) to Uzbek words
+  out = convertNumbersToUzbekWords(out);
 
   // Replace ellipsis with a short natural pause
   out = out.replace(/\.{3,}|…/g, ', ');

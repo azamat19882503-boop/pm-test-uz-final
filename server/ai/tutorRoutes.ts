@@ -1,16 +1,13 @@
 import type { Express, Request, Response } from 'express';
 import { sanitizeString } from '../shared.js';
 import {
-  ai,
   AI_CHAT_TIMEOUT_MS,
   AI_EXPLAIN_TIMEOUT_MS,
   AI_HINT_TIMEOUT_MS,
   AI_TIMEOUT_MSG_UZ,
-  FAST_TUTOR_MODEL_NAME,
+  createTextInteractionWithFallback,
   getApiErrorMessage,
   hasConfiguredGeminiKey,
-  MODEL_NAME,
-  runWithTimeout,
 } from './shared.js';
 
 export function registerTutorRoutes(app: Express): void {
@@ -51,18 +48,18 @@ export function registerTutorRoutes(app: Express): void {
         .filter(Boolean)
         .join('\n');
 
-      const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
-            model: FAST_TUTOR_MODEL_NAME,
-            input,
-            system_instruction:
-              "Sen PM-Ustoz platformasidagi aniq va tajribali shaxsiy repetitorisan. O‘zbekistonlik 3–4-sinf o‘quvchilarini Prezident maktablari imtihoniga tayyorlaysan. O‘zingni AI yoki bot deb atama. Maqtov iboralarisiz darhol 3–4 ta qisqa bosqichli yechimni zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) yoz. Javob juda ixcham (maksimal 110 so‘z) bo‘lsin.",
-            store: false,
-          }),
-        AI_EXPLAIN_TIMEOUT_MS,
-        AI_TIMEOUT_MSG_UZ,
-      );
+      const { interaction } = await createTextInteractionWithFallback({
+        route: '/api/ai/explain',
+        params: {
+          input,
+          system_instruction:
+            "Sen PM-Ustoz platformasidagi aniq va tajribali shaxsiy repetitorisan. O‘zbekistonlik 3–4-sinf o‘quvchilarini Prezident maktablari imtihoniga tayyorlaysan. O‘zingni AI yoki bot deb atama. Maqtov iboralarisiz darhol 3–4 ta qisqa bosqichli yechimni zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) yoz. Javob juda ixcham (maksimal 110 so‘z) bo‘lsin.",
+          store: false,
+        },
+        timeoutMs: AI_EXPLAIN_TIMEOUT_MS,
+        timeoutMessage: AI_TIMEOUT_MSG_UZ,
+        requireNonEmptyText: true,
+      });
 
       const explanation = interaction.output_text?.trim();
       if (!explanation) {
@@ -72,8 +69,12 @@ export function registerTutorRoutes(app: Express): void {
       return res.json({ explanation });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/explain error:', err);
-      return res.status(mapped.status).json({ error: mapped.message });
+      console.error('/api/ai/explain error:', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
     }
   });
 
@@ -127,18 +128,18 @@ export function registerTutorRoutes(app: Express): void {
         .filter(Boolean)
         .join('\n');
 
-      const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
-            model: FAST_TUTOR_MODEL_NAME,
-            input,
-            system_instruction:
-              "Sen Sokratik usulda dars beruvchi Prezident maktabi repetitorisan. O'quvchiga HECH QACHON tayyor javobni, yakuniy sonni yoki A/B/C/D variant harfini aytma. Javobni 3–4 ta juda qisqa va tushunarli bosqich (1), 2), 3)) shaklida ber. O'zingni AI yoki bot deb atama. Faqat o'zbek lotin alifbosida yoz.",
-            store: false,
-          }),
-        AI_HINT_TIMEOUT_MS,
-        AI_TIMEOUT_MSG_UZ,
-      );
+      const { interaction } = await createTextInteractionWithFallback({
+        route: '/api/ai/hint',
+        params: {
+          input,
+          system_instruction:
+            "Sen Sokratik usulda dars beruvchi Prezident maktabi repetitorisan. O'quvchiga HECH QACHON tayyor javobni, yakuniy sonni yoki A/B/C/D variant harfini aytma. Javobni 3–4 ta juda qisqa va tushunarli bosqich (1), 2), 3)) shaklida ber. O'zingni AI yoki bot deb atama. Faqat o'zbek lotin alifbosida yoz.",
+          store: false,
+        },
+        timeoutMs: AI_HINT_TIMEOUT_MS,
+        timeoutMessage: AI_TIMEOUT_MSG_UZ,
+        requireNonEmptyText: true,
+      });
 
       const hint = interaction.output_text?.trim();
       if (!hint) {
@@ -148,8 +149,16 @@ export function registerTutorRoutes(app: Express): void {
       return res.json({ hint });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/hint error:', err);
-      return res.status(mapped.status).json({ error: mapped.message, code: `HTTP_${mapped.status}` });
+      console.error('/api/ai/hint error:', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return res.status(mapped.status).json({
+        error: mapped.message,
+        code: `HTTP_${mapped.status}`,
+        debug: mapped.debug,
+      });
     }
   });
 
@@ -187,19 +196,18 @@ export function registerTutorRoutes(app: Express): void {
         .filter(Boolean)
         .join('\n');
 
-      const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
-            model: MODEL_NAME,
-            input,
-            system_instruction:
-              "Sen PM-Ustoz ta’lim platformasining 24/7 shaxsiy repetitorisan. 9–11 yoshli o‘quvchiga aniq, bosiq va tushunarli yordam ber. Hech qachon o‘zingni sun’iy intellekt, AI, bot yoki dastur deb atama. ‘Barakalla’, ‘Ajoyib’, ‘Ofarin’, ‘Balli’, ‘Harakat qilganing juda yaxshi’, ‘Hechqisi yo‘q’ kabi maqtov yoki yupatish iboralarini ishlatma — darhol savolning mohiyatiga o‘t. Tayyor javobni darhol berishdan ko‘ra, tushunib yechishga yo‘naltir. Faqat zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) yoz. Javob 140 so‘zdan oshmasin.",
-            generation_config: { thinking_level: 'low' },
-            store: false,
-          }),
-        AI_CHAT_TIMEOUT_MS,
-        AI_TIMEOUT_MSG_UZ,
-      );
+      const { interaction } = await createTextInteractionWithFallback({
+        route: '/api/ai/chat',
+        params: {
+          input,
+          system_instruction:
+            "Sen PM-Ustoz ta’lim platformasining 24/7 shaxsiy repetitorisan. 9–11 yoshli o‘quvchiga aniq, bosiq va tushunarli yordam ber. Hech qachon o‘zingni sun’iy intellekt, AI, bot yoki dastur deb atama. ‘Barakalla’, ‘Ajoyib’, ‘Ofarin’, ‘Balli’, ‘Harakat qilganing juda yaxshi’, ‘Hechqisi yo‘q’ kabi maqtov yoki yupatish iboralarini ishlatma — darhol savolning mohiyatiga o‘t. Tayyor javobni darhol berishdan ko‘ra, tushunib yechishga yo‘naltir. Faqat zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) yoz. Javob 140 so‘zdan oshmasin.",
+          store: false,
+        },
+        timeoutMs: AI_CHAT_TIMEOUT_MS,
+        timeoutMessage: AI_TIMEOUT_MSG_UZ,
+        requireNonEmptyText: true,
+      });
 
       const reply = interaction.output_text?.trim();
       if (!reply) {
@@ -209,8 +217,12 @@ export function registerTutorRoutes(app: Express): void {
       return res.json({ reply });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/chat error:', err);
-      return res.status(mapped.status).json({ error: mapped.message });
+      console.error('/api/ai/chat error:', {
+        status: mapped.status,
+        debug: mapped.debug,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
     }
   });
 }

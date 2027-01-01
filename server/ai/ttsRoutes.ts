@@ -55,7 +55,7 @@ export function registerTtsRoutes(app: Express): void {
       const preparedText =
         langParam === 'en'
           ? rawText.replace(/\s+/g, ' ').trim().slice(0, 750)
-          : normalizeUzbekTextForTts(rawText, 850);
+          : normalizeUzbekTextForTts(rawText, 1400);
 
       if (!preparedText) {
         return res.status(400).json({ error: 'O‘qiladigan matn bo‘sh bo‘lishi mumkin emas.' });
