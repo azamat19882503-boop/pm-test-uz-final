@@ -6,11 +6,11 @@ import {
   DEFAULT_SITE_DOMAIN,
   DEFAULT_SITE_URL,
   DEFAULT_SUB_BOT_HANDLE,
-  DEFAULT_SUB_BOT_USERNAME,
   LEGACY_SUB_BOT_HANDLE,
   LEGACY_SUB_BOT_USERNAME,
   ensureAtHandle,
   extractDomainFromUrl,
+  normalizeSubBotHandle,
   sanitizeTelegramHandle,
   telegramUrlFromHandle,
 } from '../../shared/platformDefaults.ts';
@@ -25,10 +25,10 @@ const botUsername = ensureAtHandle(
   String(import.meta.env.VITE_TELEGRAM_BOT_USERNAME || ''),
   DEFAULT_BOT_USERNAME,
 );
-const subBotUsername = ensureAtHandle(
+const subBotHandle = normalizeSubBotHandle(
   String(import.meta.env.VITE_TELEGRAM_SUB_BOT_USERNAME || ''),
-  DEFAULT_SUB_BOT_USERNAME,
 );
+const subBotUsername = `@${subBotHandle}`;
 const channelUsername = ensureAtHandle(
   String(import.meta.env.VITE_TELEGRAM_CHANNEL_USERNAME || ''),
   DEFAULT_CHANNEL_USERNAME,
@@ -39,9 +39,9 @@ const siteDomain = extractDomainFromUrl(siteUrl, DEFAULT_SITE_DOMAIN);
 export const PLATFORM_CONFIG = {
   botHandle: sanitizeTelegramHandle(botUsername, DEFAULT_BOT_HANDLE),
   botUsername,
-  subBotHandle: sanitizeTelegramHandle(subBotUsername, DEFAULT_SUB_BOT_HANDLE),
+  subBotHandle,
   subBotUsername,
-  subBotUrl: telegramUrlFromHandle(subBotUsername, DEFAULT_SUB_BOT_HANDLE),
+  subBotUrl: telegramUrlFromHandle(subBotHandle, DEFAULT_SUB_BOT_HANDLE),
   channelHandle: sanitizeTelegramHandle(channelUsername, DEFAULT_CHANNEL_HANDLE),
   channelUsername,
   legacySubBotHandle: LEGACY_SUB_BOT_HANDLE,
@@ -50,4 +50,4 @@ export const PLATFORM_CONFIG = {
   siteDomain,
 } as const;
 
-export { ensureAtHandle, sanitizeTelegramHandle, telegramUrlFromHandle };
+export { ensureAtHandle, normalizeSubBotHandle, sanitizeTelegramHandle, telegramUrlFromHandle };

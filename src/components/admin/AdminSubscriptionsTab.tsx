@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   Clock,
   CloudUpload,
-  Image as ImageIcon,
   Lock,
   RefreshCw,
   Search,
@@ -21,6 +20,7 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import { PLATFORM_CONFIG } from '../../lib/platformConfig.ts';
 import type {
   BotDisplayConfig,
   PendingApprovalItem,
@@ -39,6 +39,7 @@ import { SubscriptionActivateForm } from './subscriptions/SubscriptionActivateFo
 import { SubscriptionConfigForm } from './subscriptions/SubscriptionConfigForm.tsx';
 import { SubscriptionReceiptModal } from './subscriptions/SubscriptionReceiptModal.tsx';
 import { SubscriberRow } from './subscriptions/SubscriberRow.tsx';
+import { ReceiptThumbnail } from './subscriptions/ReceiptThumbnail.tsx';
 
 interface AdminSubscriptionsTabProps {
   subscribers: TelegramSubscriberItem[];
@@ -63,6 +64,7 @@ interface AdminSubscriptionsTabProps {
       telegramChatId?: string;
     },
   ) => Promise<void>;
+  onReceiptsPendingChange?: (count: number) => void;
 }
 
 type UnifiedRow =
@@ -116,6 +118,7 @@ export function AdminSubscriptionsTab({
   isAdmin = true,
   onRefresh,
   onSyncSubscriptionToFirestore,
+  onReceiptsPendingChange,
 }: AdminSubscriptionsTabProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | SubStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -130,6 +133,7 @@ export function AdminSubscriptionsTab({
   const [notice, setNotice] = useState('');
   const [copiedCode, setCopiedCode] = useState('');
   const [receiptModal, setReceiptModal] = useState<TelegramSubscriberItem | null>(null);
+  const [receiptModalApproval, setReceiptModalApproval] = useState<PendingApprovalItem | null>(null);
   const [firestoreReceipts, setFirestoreReceipts] = useState<FirestorePaymentReceipt[]>([]);
   const [receiptsLoading, setReceiptsLoading] = useState(false);
   const [receiptsDebug, setReceiptsDebug] = useState<{
@@ -142,6 +146,16 @@ export function AdminSubscriptionsTab({
     firebaseProjectId?: string;
     firebaseDatabaseId?: string;
     adminCredentialsConfigured?: boolean;
+    lastReceiptWrite?: {
+      ok: boolean;
+      skipped?: boolean;
+      at: number;
+      docId: string;
+      databaseId: string;
+      status: string;
+      code?: string;
+      error?: string;
+    } | null;
     adminIdsCount: number;
     webhookSecretConfigured: boolean;
     sharedBotToken: boolean;
@@ -182,6 +196,72 @@ export function AdminSubscriptionsTab({
     onRefresh();
     void loadFirestoreReceipts();
   }, [loadFirestoreReceipts, onRefresh]);
+
+  const fetchWebhookDiagnostics = useCallback(async (interactive: boolean) => {
+    if (interactive) {
+      setBusy(true);
+      setNotice('');
+    }
+    try {
+      const res = await adminFetch('/api/admin/telegram/webhook-info');
+      const data = (await res.json().catch(() => null)) as {
+        error?: string;
+        storageMode?: string;
+        firebaseProjectId?: string;
+        firebaseDatabaseId?: string;
+        adminCredentialsConfigured?: boolean;
+        lastReceiptWrite?: {
+          ok: boolean;
+          skipped?: boolean;
+          at: number;
+          docId: string;
+          databaseId: string;
+          status: string;
+          code?: string;
+          error?: string;
+        } | null;
+        adminIdsCount?: number;
+        webhookSecretConfigured?: boolean;
+        sharedBotToken?: boolean;
+        subBot?: {
+          ok: boolean;
+          url?: string;
+          pendingUpdateCount?: number;
+          lastErrorMessage?: string;
+          error?: string;
+        } | null;
+      } | null;
+      if (!res.ok || !data) {
+        if (interactive) {
+          setNotice(
+            data?.error ||
+              `Webhook holatini tekshirib bo‘lmadi (HTTP ${res.status}).`,
+          );
+        }
+      } else {
+        setWebhookInfo({
+          storageMode: data.storageMode || 'unknown',
+          firebaseProjectId: data.firebaseProjectId || '',
+          firebaseDatabaseId: data.firebaseDatabaseId || '',
+          adminCredentialsConfigured: Boolean(data.adminCredentialsConfigured),
+          lastReceiptWrite: data.lastReceiptWrite || null,
+          adminIdsCount: Number(data.adminIdsCount) || 0,
+          webhookSecretConfigured: Boolean(data.webhookSecretConfigured),
+          sharedBotToken: Boolean(data.sharedBotToken),
+          subBot: data.subBot || null,
+        });
+      }
+    } catch {
+      if (interactive) setNotice('Server bilan bog‘lanishda xatolik.');
+    } finally {
+      if (interactive) setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isSignedIn || !isAdmin) return;
+    void fetchWebhookDiagnostics(false);
+  }, [fetchWebhookDiagnostics, isAdmin, isSignedIn]);
 
   useEffect(() => {
     if (!cfgDirtyRef.current) {
@@ -370,6 +450,10 @@ export function AdminSubscriptionsTab({
     }
     return { total: unifiedRows.length, active, pending, expired, blocked };
   }, [unifiedRows]);
+
+  useEffect(() => {
+    onReceiptsPendingChange?.(stats.pending);
+  }, [onReceiptsPendingChange, stats.pending]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -745,49 +829,7 @@ export function AdminSubscriptionsTab({
   const effectiveClosed = cfg.systemClosed || autoCloseReached;
 
   const checkWebhookStatus = async () => {
-    setBusy(true);
-    setNotice('');
-    try {
-      const res = await adminFetch('/api/admin/telegram/webhook-info');
-      const data = (await res.json().catch(() => null)) as {
-        error?: string;
-        storageMode?: string;
-        firebaseProjectId?: string;
-        firebaseDatabaseId?: string;
-        adminCredentialsConfigured?: boolean;
-        adminIdsCount?: number;
-        webhookSecretConfigured?: boolean;
-        sharedBotToken?: boolean;
-        subBot?: {
-          ok: boolean;
-          url?: string;
-          pendingUpdateCount?: number;
-          lastErrorMessage?: string;
-          error?: string;
-        } | null;
-      } | null;
-      if (!res.ok || !data) {
-        setNotice(
-          data?.error ||
-            `Webhook holatini tekshirib bo‘lmadi (HTTP ${res.status}).`,
-        );
-      } else {
-        setWebhookInfo({
-          storageMode: data.storageMode || 'unknown',
-          firebaseProjectId: data.firebaseProjectId || '',
-          firebaseDatabaseId: data.firebaseDatabaseId || '',
-          adminCredentialsConfigured: Boolean(data.adminCredentialsConfigured),
-          adminIdsCount: Number(data.adminIdsCount) || 0,
-          webhookSecretConfigured: Boolean(data.webhookSecretConfigured),
-          sharedBotToken: Boolean(data.sharedBotToken),
-          subBot: data.subBot || null,
-        });
-      }
-    } catch {
-      setNotice('Server bilan bog‘lanishda xatolik.');
-    } finally {
-      setBusy(false);
-    }
+    await fetchWebhookDiagnostics(true);
   };
 
   const connectWebhook = async () => {
@@ -839,24 +881,40 @@ export function AdminSubscriptionsTab({
         </div>
       )}
 
-      {(overviewError || (receiptsDebug.error && receiptsDebug.errorCode !== 'auth/unauthenticated')) && (
+      {(overviewError ||
+        (receiptsDebug.error && receiptsDebug.errorCode !== 'auth/unauthenticated') ||
+        webhookInfo?.adminCredentialsConfigured === false ||
+        (webhookInfo?.lastReceiptWrite &&
+          !webhookInfo.lastReceiptWrite.ok &&
+          !webhookInfo.lastReceiptWrite.skipped)) && (
         <div
           className={`rounded-xl border px-4 py-3 text-[12.5px] flex items-start gap-2.5 ${
-            overviewError
+            overviewError ||
+            (webhookInfo?.lastReceiptWrite &&
+              !webhookInfo.lastReceiptWrite.ok &&
+              !webhookInfo.lastReceiptWrite.skipped)
               ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
               : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
           }`}
         >
           <AlertTriangle
             className={`h-4 w-4 shrink-0 mt-0.5 ${
-              overviewError ? 'text-[#DC2626]' : 'text-[#D97706]'
+              overviewError ||
+              (webhookInfo?.lastReceiptWrite &&
+                !webhookInfo.lastReceiptWrite.ok &&
+                !webhookInfo.lastReceiptWrite.skipped)
+                ? 'text-[#DC2626]'
+                : 'text-[#D97706]'
             }`}
           />
           <div className="space-y-1 min-w-0">
             <div className="font-bold">
-              {overviewError
-                ? 'Cheklarni yuklashda diagnostika xatosi'
-                : 'Firestore cheklar jadvali (paymentReceipts) hali ruxsat etilmagan'}
+              {overviewError ||
+              (webhookInfo?.lastReceiptWrite &&
+                !webhookInfo.lastReceiptWrite.ok &&
+                !webhookInfo.lastReceiptWrite.skipped)
+                ? 'Cheklarni yuklash yoki saqlashda diagnostika xatosi'
+                : 'To‘lov cheklari (paymentReceipts) sozlamasi diqqat talab qiladi'}
             </div>
             {overviewError && (
               <div className="break-words">
@@ -867,10 +925,26 @@ export function AdminSubscriptionsTab({
               <div className="break-words">
                 <strong>Firestore (paymentReceipts · DB: {receiptsDebug.databaseId}):</strong>{' '}
                 {receiptsDebug.errorCode === 'permission-denied'
-                  ? 'Firebase Console → Firestore Database → Rules bo‘limiga yangilangan firestore.rules (paymentReceipts qoidasi) ni joylang. Ungacha cheklar server (/api/admin/overview) orqali ishlaydi.'
+                  ? 'Firebase Console → Firestore Database → Rules bo‘limiga yangilangan firestore.rules (paymentReceipts qoidasi) ni joylang.'
                   : `${receiptsDebug.errorCode ? `[${receiptsDebug.errorCode}] ` : ''}${receiptsDebug.error}`}
               </div>
             )}
+            {webhookInfo?.adminCredentialsConfigured === false && (
+              <div className="break-words">
+                <strong>Bot webhook → Firestore:</strong> Vercel Environment Variables bo‘limida{' '}
+                <code className="font-mono text-[11.5px]">FIREBASE_SERVICE_ACCOUNT_JSON</code>{' '}
+                sozlanmagan. Shuning uchun @PM_Test_obuna_bot orqali yuborilgan cheklar Firestore bazasiga yozilmaydi.
+              </div>
+            )}
+            {webhookInfo?.lastReceiptWrite &&
+              !webhookInfo.lastReceiptWrite.ok &&
+              !webhookInfo.lastReceiptWrite.skipped && (
+                <div className="break-words">
+                  <strong>Oxirgi webhook yozish xatosi ({webhookInfo.lastReceiptWrite.docId}):</strong>{' '}
+                  {webhookInfo.lastReceiptWrite.code ? `[${webhookInfo.lastReceiptWrite.code}] ` : ''}
+                  {webhookInfo.lastReceiptWrite.error || 'Noma’lum xato'}
+                </div>
+              )}
           </div>
         </div>
       )}
@@ -936,7 +1010,7 @@ export function AdminSubscriptionsTab({
               botStatus.subBotConfigured ? 'bg-[#16A34A]' : 'bg-[#D97706]'
             }`}
           />
-          <span className="font-bold truncate">{cfg.subBotUsername || '@PM_Test_uz_bot'}</span>
+          <span className="font-bold truncate">{cfg.subBotUsername || PLATFORM_CONFIG.subBotUsername}</span>
           <span
             className={`text-[12px] font-semibold whitespace-nowrap ${
               botStatus.subBotConfigured ? 'text-[#15803D]' : 'text-[#B45309]'
@@ -993,10 +1067,10 @@ export function AdminSubscriptionsTab({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-0.5">
             <h3 className="text-[16px] font-bold text-[#0F1E3A]">
-              Obunachilar va so‘rovlar ({stats.total})
+              To‘lov cheklari va obunachilar ({stats.total})
             </h3>
             <p className="text-[12px] text-[#64748B]">
-              Barcha cheklar va faol obunalar bitta ro‘yxatda — tasdiqlash 1 tugma bilan bajariladi.
+              Firestore (paymentReceipts) va Telegram botidan kelgan barcha cheklar shu yerda — tasdiqlash yoki rad etish 1 tugma bilan bajariladi.
             </p>
           </div>
 
@@ -1079,7 +1153,10 @@ export function AdminSubscriptionsTab({
                           busy={busy}
                           copiedCode={copiedCode}
                           onCopyCode={copyCode}
-                          onOpenReceipt={setReceiptModal}
+                          onOpenReceipt={(item) => {
+                            setReceiptModalApproval(null);
+                            setReceiptModal(item);
+                          }}
                           onActivate={(item, targetPlan) => void activateOneClick(item, targetPlan)}
                           onAction={(url, body, msg) => void handleSubscriberAction(url, body, msg)}
                           onSyncFirestore={
@@ -1158,7 +1235,8 @@ export function AdminSubscriptionsTab({
                           {(ap.receiptFileId || ap.receiptUrl || ap.receiptNote) && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                setReceiptModalApproval(ap);
                                 setReceiptModal({
                                   telegramId: ap.telegramChatId || ap.userId,
                                   siteUserId: isLikelyFirestoreUid(ap.userId) ? ap.userId : undefined,
@@ -1176,11 +1254,15 @@ export function AdminSubscriptionsTab({
                                   receiptFileId: ap.receiptFileId,
                                   receiptUrl: ap.receiptUrl,
                                   source: ap.telegramChatId ? 'telegram' : 'web',
-                                })
-                              }
-                              className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
+                                });
+                              }}
+                              className="mt-1.5 inline-flex items-center gap-2 pr-2.5 pl-1 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
                             >
-                              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                              <ReceiptThumbnail
+                                receiptFileId={ap.receiptFileId}
+                                receiptUrl={ap.receiptUrl}
+                                sizeClass="w-8 h-8"
+                              />
                               <span>Chekni ko‘rish</span>
                             </button>
                           )}
@@ -1326,6 +1408,27 @@ export function AdminSubscriptionsTab({
                     )}
                   </div>
                 )}
+                {webhookInfo.lastReceiptWrite && (
+                  <div>
+                    <strong>Oxirgi chek yozish holati:</strong>{' '}
+                    <span
+                      className={
+                        webhookInfo.lastReceiptWrite.ok
+                          ? 'text-[#15803D] font-semibold'
+                          : webhookInfo.lastReceiptWrite.skipped
+                            ? 'text-[#B45309] font-semibold'
+                            : 'text-[#B91C1C] font-bold'
+                      }
+                    >
+                      {webhookInfo.lastReceiptWrite.ok
+                        ? `OK (${webhookInfo.lastReceiptWrite.status})`
+                        : webhookInfo.lastReceiptWrite.code || 'xato'}
+                    </span>
+                    {webhookInfo.lastReceiptWrite.error && !webhookInfo.lastReceiptWrite.ok && (
+                      <span className="ml-2 text-[#64748B]">{webhookInfo.lastReceiptWrite.error}</span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1344,18 +1447,40 @@ export function AdminSubscriptionsTab({
         <SubscriptionReceiptModal
           subscriber={receiptModal}
           busy={busy}
-          onClose={() => setReceiptModal(null)}
-          onReject={async (sub) => {
-            await handleSubscriberAction(
-              `/api/admin/subscribers/${sub.telegramId}/reject`,
-              {},
-              'Chek rad etildi.',
-            );
+          onClose={() => {
             setReceiptModal(null);
+            setReceiptModalApproval(null);
+          }}
+          onReject={async (sub) => {
+            if (receiptModalApproval) {
+              await handleRejectRequest(receiptModalApproval);
+            } else {
+              await handleSubscriberAction(
+                `/api/admin/subscribers/${sub.telegramId}/reject`,
+                {},
+                'Chek rad etildi.',
+              );
+            }
+            setReceiptModal(null);
+            setReceiptModalApproval(null);
           }}
           onActivate={async (sub, targetPlan) => {
-            await activateOneClick(sub, targetPlan);
+            if (receiptModalApproval) {
+              const targetDays =
+                targetPlan === '365d' ? 365 : targetPlan === '180d' ? 180 : targetPlan === '90d' ? 90 : 30;
+              await handleApproveRequest({
+                ...receiptModalApproval,
+                plan:
+                  targetPlan === '90d' || targetPlan === '180d' || targetPlan === '365d'
+                    ? targetPlan
+                    : '30d',
+                days: targetDays,
+              });
+            } else {
+              await activateOneClick(sub, targetPlan);
+            }
             setReceiptModal(null);
+            setReceiptModalApproval(null);
           }}
         />
       )}

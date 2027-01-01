@@ -8,6 +8,7 @@ import {
   DEFAULT_SUB_BOT_USERNAME,
   LEGACY_SUB_BOT_HANDLE,
   ensureAtHandle,
+  normalizeSubBotHandle,
   sanitizeTelegramHandle,
 } from '../shared/platformDefaults.js';
 
@@ -21,6 +22,7 @@ export {
   DEFAULT_SUB_BOT_USERNAME,
   LEGACY_SUB_BOT_HANDLE,
   ensureAtHandle,
+  normalizeSubBotHandle,
   sanitizeTelegramHandle,
 };
 
@@ -29,7 +31,7 @@ export function getDefaultBotUsername(): string {
 }
 
 export function getDefaultSubBotUsername(): string {
-  return ensureAtHandle(process.env.TELEGRAM_SUB_BOT_USERNAME || '', DEFAULT_SUB_BOT_USERNAME);
+  return `@${normalizeSubBotHandle(process.env.TELEGRAM_SUB_BOT_USERNAME || '')}`;
 }
 
 export function getDefaultChannelUsername(): string {

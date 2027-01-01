@@ -5,6 +5,7 @@ import {
   getDefaultBotUsername,
   getDefaultChannelUsername,
   getDefaultSubBotUsername,
+  normalizeSubBotHandle,
 } from './platformConfig.js';
 
 import {
@@ -408,7 +409,11 @@ function normalizeParsedAdminState(parsed: Partial<AdminOperationalState>): Admi
       : [],
     olympiad: { ...def.olympiad, ...(parsed.olympiad || {}) },
     marketingStats: { ...def.marketingStats, ...(parsed.marketingStats || {}) },
-    botConfig: { ...def.botConfig, ...(parsed.botConfig || {}) },
+    botConfig: {
+      ...def.botConfig,
+      ...(parsed.botConfig || {}),
+      subBotUsername: `@${normalizeSubBotHandle(parsed.botConfig?.subBotUsername || def.botConfig.subBotUsername)}`,
+    },
   };
 }
 

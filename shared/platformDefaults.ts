@@ -1,5 +1,5 @@
 export const DEFAULT_BOT_HANDLE = 'PM_Mentis_bot';
-export const DEFAULT_SUB_BOT_HANDLE = 'PM_Test_uz_bot';
+export const DEFAULT_SUB_BOT_HANDLE = 'PM_Test_obuna_bot';
 export const DEFAULT_CHANNEL_HANDLE = 'PM_Mentis_uz';
 export const LEGACY_SUB_BOT_HANDLE = 'PM_Mentis_obuna_bot';
 
@@ -8,6 +8,12 @@ export const DEFAULT_SUB_BOT_USERNAME = `@${DEFAULT_SUB_BOT_HANDLE}`;
 export const DEFAULT_CHANNEL_USERNAME = `@${DEFAULT_CHANNEL_HANDLE}`;
 export const LEGACY_SUB_BOT_USERNAME = `@${LEGACY_SUB_BOT_HANDLE}`;
 
+const NON_SUB_BOT_HANDLES = new Set([
+  LEGACY_SUB_BOT_HANDLE.toLowerCase(),
+  'pm_test_uz_bot',
+  DEFAULT_BOT_HANDLE.toLowerCase(),
+]);
+
 export const DEFAULT_SITE_URL = 'https://pm-test.uz';
 export const DEFAULT_SITE_DOMAIN = 'pm-test.uz';
 
@@ -15,6 +21,18 @@ export function sanitizeTelegramHandle(raw: string, fallback = DEFAULT_SUB_BOT_H
   const cleaned = raw.trim().replace(/^@+/, '').replace(/[^A-Za-z0-9_]/g, '');
   if (!cleaned || cleaned === LEGACY_SUB_BOT_HANDLE) return fallback;
   return cleaned.length >= 4 ? cleaned : fallback;
+}
+
+/**
+ * Ensures subscription/payment links always target the dedicated subscription bot
+ * (`@PM_Test_obuna_bot`) rather than legacy or general/main bot handles.
+ */
+export function normalizeSubBotHandle(raw?: string): string {
+  const cleaned = sanitizeTelegramHandle(raw || '', DEFAULT_SUB_BOT_HANDLE);
+  if (NON_SUB_BOT_HANDLES.has(cleaned.toLowerCase())) {
+    return DEFAULT_SUB_BOT_HANDLE;
+  }
+  return cleaned;
 }
 
 export function ensureAtHandle(raw: string, fallback = DEFAULT_SUB_BOT_USERNAME): string {

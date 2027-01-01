@@ -4,12 +4,12 @@ import {
   CheckCircle2,
   CloudUpload,
   Copy,
-  Image as ImageIcon,
   KeyRound,
   Smartphone,
 } from 'lucide-react';
 import type { PendingApprovalItem, SubPlan, TelegramSubscriberItem } from '../types';
 import { isValidSafeDataUrl } from '../../../lib/visualSanitizer.ts';
+import { ReceiptThumbnail } from './ReceiptThumbnail.tsx';
 import {
   formatDateTime,
   isLikelyFirestoreUid,
@@ -132,17 +132,14 @@ export function SubscriberRow({
               <button
                 type="button"
                 onClick={() => onOpenReceipt(sub)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 pr-2.5 pl-1 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
               >
-                {hasValidReceiptImg ? (
-                  <img
-                    src={sub.receiptImageDataUrl}
-                    alt="To‘lov cheki"
-                    className="w-5 h-5 rounded object-cover border border-[#E2EAF5] shrink-0"
-                  />
-                ) : (
-                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                )}
+                <ReceiptThumbnail
+                  inlineDataUrl={sub.receiptImageDataUrl}
+                  receiptFileId={sub.receiptFileId}
+                  receiptUrl={sub.receiptUrl}
+                  sizeClass="w-8 h-8"
+                />
                 <span>Chekni ko‘rish</span>
               </button>
             )}

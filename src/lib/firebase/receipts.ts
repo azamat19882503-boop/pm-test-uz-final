@@ -91,56 +91,72 @@ export async function fetchPaymentReceiptsForAdmin(): Promise<FetchPaymentReceip
     };
   }
 
-  try {
-    const q = query(
-      collection(db, PAYMENT_RECEIPTS_COLLECTION),
-      orderBy('updatedAt', 'desc'),
-      limit(200),
-    );
-    const snap = await getDocs(q);
-    const receipts: FirestorePaymentReceipt[] = snap.docs.map((docSnap) => {
-      const d = docSnap.data() as Record<string, unknown>;
-      const rawPlan = String(d.tariff || d.plan || '30d');
-      const plan = (VALID_PLANS.has(rawPlan) ? rawPlan : '30d') as FirestorePaymentReceipt['plan'];
-      const rawStatus = String(d.status || 'pending');
-      const status: FirestorePaymentReceipt['status'] =
-        rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
-      const amount = Number(d.amount ?? d.amountUzs ?? 0) || 0;
-      const createdAtMs = toMillis(d.createdAt) || Date.now();
-      const updatedAtMs = toMillis(d.updatedAt) || createdAtMs;
-      const fileId = typeof d.fileId === 'string' ? d.fileId.trim() : '';
-      const receiptUrl =
-        typeof d.receiptUrl === 'string' && d.receiptUrl.trim()
-          ? d.receiptUrl.trim()
-          : fileId
-            ? `/api/telegram/file?file_id=${encodeURIComponent(fileId)}`
-            : '';
+  const mapReceiptDoc = (docSnap: { id: string; data: () => unknown }): FirestorePaymentReceipt => {
+    const d = (docSnap.data() || {}) as Record<string, unknown>;
+    const rawPlan = String(d.tariff || d.plan || '30d');
+    const plan = (VALID_PLANS.has(rawPlan) ? rawPlan : '30d') as FirestorePaymentReceipt['plan'];
+    const rawStatus = String(d.status || 'pending');
+    const status: FirestorePaymentReceipt['status'] =
+      rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+    const amount = Number(d.amount ?? d.amountUzs ?? 0) || 0;
+    const createdAtMs = toMillis(d.createdAt) || Date.now();
+    const updatedAtMs = toMillis(d.updatedAt) || createdAtMs;
+    const fileId = typeof d.fileId === 'string' ? d.fileId.trim() : '';
+    const receiptUrl =
+      typeof d.receiptUrl === 'string' && d.receiptUrl.trim()
+        ? d.receiptUrl.trim()
+        : fileId
+          ? `/api/telegram/file?file_id=${encodeURIComponent(fileId)}`
+          : '';
 
-      return {
-        id: docSnap.id,
-        userId: typeof d.userId === 'string' && d.userId.trim() ? d.userId.trim() : docSnap.id,
-        telegramId: typeof d.telegramId === 'string' ? d.telegramId.trim() : '',
-        siteUserId: typeof d.siteUserId === 'string' && d.siteUserId.trim() ? d.siteUserId.trim() : undefined,
-        fullName: typeof d.fullName === 'string' && d.fullName.trim() ? d.fullName.trim() : 'Foydalanuvchi',
-        username: typeof d.username === 'string' ? d.username.trim().replace(/^@+/, '') : '',
-        contact: typeof d.contact === 'string' && d.contact.trim() ? d.contact.trim() : undefined,
-        tariff: plan,
-        plan,
-        days: Number(d.days) || 30,
-        amount,
-        amountUzs: amount,
-        status,
-        fileId,
-        receiptUrl,
-        receiptNote: typeof d.receiptNote === 'string' ? d.receiptNote.trim() : '',
-        source: d.source === 'web' ? 'web' : 'telegram',
-        hasInlineImage: Boolean(d.hasInlineImage),
-        expiresAt: typeof d.expiresAt === 'number' && Number.isFinite(d.expiresAt) ? d.expiresAt : null,
-        reviewedBy: typeof d.reviewedBy === 'string' ? d.reviewedBy : undefined,
-        createdAtMs,
-        updatedAtMs,
-      };
-    });
+    return {
+      id: docSnap.id,
+      userId: typeof d.userId === 'string' && d.userId.trim() ? d.userId.trim() : docSnap.id,
+      telegramId: typeof d.telegramId === 'string' ? d.telegramId.trim() : '',
+      siteUserId: typeof d.siteUserId === 'string' && d.siteUserId.trim() ? d.siteUserId.trim() : undefined,
+      fullName: typeof d.fullName === 'string' && d.fullName.trim() ? d.fullName.trim() : 'Foydalanuvchi',
+      username: typeof d.username === 'string' ? d.username.trim().replace(/^@+/, '') : '',
+      contact: typeof d.contact === 'string' && d.contact.trim() ? d.contact.trim() : undefined,
+      tariff: plan,
+      plan,
+      days: Number(d.days) || 30,
+      amount,
+      amountUzs: amount,
+      status,
+      fileId,
+      receiptUrl,
+      receiptNote: typeof d.receiptNote === 'string' ? d.receiptNote.trim() : '',
+      source: d.source === 'web' ? 'web' : 'telegram',
+      hasInlineImage: Boolean(d.hasInlineImage),
+      expiresAt: typeof d.expiresAt === 'number' && Number.isFinite(d.expiresAt) ? d.expiresAt : null,
+      reviewedBy: typeof d.reviewedBy === 'string' ? d.reviewedBy : undefined,
+      createdAtMs,
+      updatedAtMs,
+    };
+  };
+
+  try {
+    const colRef = collection(db, PAYMENT_RECEIPTS_COLLECTION);
+    let snap;
+    try {
+      snap = await getDocs(query(colRef, orderBy('updatedAt', 'desc'), limit(200)));
+    } catch (orderedErr) {
+      const orderedCode =
+        orderedErr && typeof orderedErr === 'object' && 'code' in orderedErr
+          ? String((orderedErr as { code?: unknown }).code || '')
+          : '';
+      if (orderedCode === 'permission-denied' || orderedCode === 'unauthenticated') {
+        throw orderedErr;
+      }
+      console.warn('[paymentReceipts] Falling back to unordered query:', {
+        databaseId: activeFirestoreDatabaseId,
+        code: orderedCode,
+      });
+      snap = await getDocs(query(colRef, limit(200)));
+    }
+    const receipts = snap.docs
+      .map(mapReceiptDoc)
+      .sort((a, b) => (b.updatedAtMs || b.createdAtMs) - (a.updatedAtMs || a.createdAtMs));
 
     return {
       receipts,
@@ -207,5 +223,15 @@ export async function updatePaymentReceiptStatusInClientDb(
       ? Math.floor(opts.expiresAt)
       : null;
   }
-  await updateDoc(doc(db, PAYMENT_RECEIPTS_COLLECTION, docId.trim()), patch);
+  try {
+    await updateDoc(doc(db, PAYMENT_RECEIPTS_COLLECTION, docId.trim()), patch);
+  } catch (err) {
+    console.error('[paymentReceipts] Client status update failed:', {
+      databaseId: activeFirestoreDatabaseId,
+      docId: docId.trim(),
+      status,
+      message: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
 }

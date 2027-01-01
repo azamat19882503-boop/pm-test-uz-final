@@ -26,6 +26,7 @@ function parseServiceAccountFromEnv(): ServiceAccount | null {
   const raw = (
     process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
     process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
+    process.env.FIREBASE_SERVICE_ACCOUNT ||
     ''
   ).trim();
   if (!raw) return null;
@@ -86,6 +87,7 @@ export function hasExplicitFirebaseAdminCredentials(): boolean {
   return Boolean(
     (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
       (process.env.FIREBASE_SERVICE_ACCOUNT_KEY || '').trim() ||
+      (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim() ||
       (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
   );
 }

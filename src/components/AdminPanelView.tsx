@@ -33,7 +33,12 @@ import {
   DEFAULT_DEDUPE_THRESHOLD,
   normalizeForCompare,
 } from '../lib/questionDedupe.ts';
-import { fetchAdminUids, grantAdminRoleInDb, revokeAdminRoleInDb } from '../lib/firebase.ts';
+import {
+  fetchAdminUids,
+  fetchPaymentReceiptsForAdmin,
+  grantAdminRoleInDb,
+  revokeAdminRoleInDb,
+} from '../lib/firebase.ts';
 import { PRIMARY_ADMIN_EMAILS } from '../lib/adminConfig.ts';
 import { adminFetch } from '../lib/adminApi.ts';
 import { isFetchTimeoutError, readJsonSafe } from '../lib/http.ts';
@@ -224,6 +229,8 @@ export function AdminPanelView({
   const [envAdminEmails, setEnvAdminEmails] = useState<string[]>([]);
   const [envFirestoreWarning, setEnvFirestoreWarning] = useState(false);
   const [telegramPreselectId, setTelegramPreselectId] = useState<string | null>(null);
+  const [firestorePendingIds, setFirestorePendingIds] = useState<string[]>([]);
+  const [tabPendingOverride, setTabPendingOverride] = useState<number | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -293,6 +300,28 @@ export function AdminPanelView({
       })
       .catch(() => undefined);
   }, [isAdmin]);
+
+  useEffect(() => {
+    if (!isSignedIn || !isAdmin) {
+      setFirestorePendingIds([]);
+      setTabPendingOverride(null);
+      return;
+    }
+    let cancelled = false;
+    fetchPaymentReceiptsForAdmin()
+      .then((result) => {
+        if (cancelled) return;
+        const pendingKeys = result.receipts
+          .filter((r) => r.status === 'pending')
+          .map((r) => r.telegramId || r.userId || r.id)
+          .filter(Boolean);
+        setFirestorePendingIds(pendingKeys);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, isSignedIn]);
 
   const loadAssignmentsFromServer = useCallback(async () => {
     try {
@@ -446,10 +475,21 @@ export function AdminPanelView({
     [reports],
   );
 
-  const pendingReceiptsCount = useMemo(
-    () => (overview?.subscribers || []).filter((s) => s.status === 'pending').length,
-    [overview?.subscribers],
-  );
+  const pendingReceiptsCount = useMemo(() => {
+    if (tabPendingOverride !== null) return tabPendingOverride;
+    const keys = new Set<string>();
+    for (const s of overview?.subscribers || []) {
+      if (s.status === 'pending') keys.add(s.telegramId || s.siteUserId || '');
+    }
+    for (const ap of overview?.pendingApprovals || []) {
+      if (ap.status === 'pending') keys.add(ap.telegramChatId || ap.userId);
+    }
+    for (const id of firestorePendingIds) {
+      keys.add(id);
+    }
+    keys.delete('');
+    return keys.size;
+  }, [firestorePendingIds, overview?.pendingApprovals, overview?.subscribers, tabPendingOverride]);
 
   const uniqueParticipantsCount = useMemo(() => {
     const atts = overview?.examAttempts || [];
@@ -677,6 +717,14 @@ export function AdminPanelView({
           icon: BarChart3,
         },
         {
+          id: 'subscriptions',
+          label: 'To‘lov cheklari',
+          description: 'Firestore (paymentReceipts) dagi to‘lov cheklari, skrinshotlar va obuna tasdiqlash.',
+          icon: ShieldCheck,
+          badge: pendingReceiptsCount,
+          alert: pendingReceiptsCount > 0,
+        },
+        {
           id: 'participants',
           label: 'Natijalar va Reyting',
           description: 'Topshirilgan testlar, o‘quvchilar reytingi va eng qiyin savollar.',
@@ -732,14 +780,6 @@ export function AdminPanelView({
           description: 'Qoralamalar, kunlik savollar va olimpiada xabarlari.',
           icon: Bot,
           badge: overview?.drafts.length ?? 0,
-        },
-        {
-          id: 'subscriptions',
-          label: 'Obunalar va Bot',
-          description: 'To‘lov cheklari, obuna muddatlari va bot sozlamalari.',
-          icon: ShieldCheck,
-          badge: pendingReceiptsCount,
-          alert: pendingReceiptsCount > 0,
         },
       ],
     },
@@ -964,24 +1004,41 @@ export function AdminPanelView({
 
           {/* Overview KPI Summary Strip — shown only on Statistics tab */}
           {activeTab === 'analytics' && (
-            <div className="grid grid-cols-2 md:grid-cols-5 rounded-2xl border border-[#DCE6F5] bg-white divide-y md:divide-y-0 md:divide-x divide-[#EEF3FA] overflow-hidden">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 rounded-2xl border border-[#DCE6F5] bg-white divide-y lg:divide-y-0 lg:divide-x divide-[#EEF3FA] overflow-hidden">
               {[
-                { label: 'Jami savollar', value: questions.length, sub: `${imageQuestionsCount} ta rasmli` },
-                { label: 'Test urinishlari', value: totalAttemptsDisplay, sub: `${stats.avgAccuracy}% aniqlik` },
-                { label: 'Noyob qatnashchilar', value: uniqueParticipantsCount, sub: 'Faol o‘quvchilar' },
-                { label: 'Ochiq shikoyatlar', value: openReportsCount, sub: openReportsCount > 0 ? 'Tekshirish kerak' : 'Toza' },
-                { label: 'Telegram qoralamalari', value: overview?.drafts.length ?? 0, sub: pendingReceiptsCount > 0 ? `${pendingReceiptsCount} ta chek kutmoqda` : 'Kutishdagi chek yo‘q' },
-              ].map((kpi, idx) => (
-                <div
+                { label: 'Jami savollar', value: questions.length, sub: `${imageQuestionsCount} ta rasmli`, tab: 'questions' as AdminTab },
+                { label: 'Test urinishlari', value: totalAttemptsDisplay, sub: `${stats.avgAccuracy}% aniqlik`, tab: 'participants' as AdminTab },
+                { label: 'Noyob qatnashchilar', value: uniqueParticipantsCount, sub: 'Faol o‘quvchilar', tab: 'participants' as AdminTab },
+                { label: 'Ochiq shikoyatlar', value: openReportsCount, sub: openReportsCount > 0 ? 'Tekshirish kerak' : 'Toza', tab: 'reports' as AdminTab },
+                { label: 'Telegram qoralamalari', value: overview?.drafts.length ?? 0, sub: 'Savol qoralamalari', tab: 'telegram' as AdminTab },
+                {
+                  label: 'To‘lov cheklari',
+                  value: pendingReceiptsCount,
+                  sub: pendingReceiptsCount > 0 ? 'Tasdiqlash kutilmoqda' : 'Ko‘rish uchun bosing',
+                  tab: 'subscriptions' as AdminTab,
+                  highlight: pendingReceiptsCount > 0,
+                },
+              ].map((kpi) => (
+                <button
                   key={kpi.label}
-                  className={`p-4 ${idx === 4 ? 'col-span-2 md:col-span-1' : ''}`}
+                  type="button"
+                  onClick={() => setActiveTab(kpi.tab)}
+                  className={`p-4 text-left transition-colors cursor-pointer ${
+                    kpi.highlight
+                      ? 'bg-[#FFFBEB]/70 hover:bg-[#FEF3C7]/60'
+                      : 'hover:bg-[#F8FAFD]'
+                  }`}
                 >
-                  <div className="text-[11.5px] font-medium text-[#64748B]">{kpi.label}</div>
-                  <div className="text-[24px] font-bold text-[#0F1E3A] tabular-nums leading-tight mt-1">
+                  <div className={`text-[11.5px] font-medium ${kpi.highlight ? 'text-[#B45309]' : 'text-[#64748B]'}`}>
+                    {kpi.label}
+                  </div>
+                  <div className={`text-[24px] font-bold tabular-nums leading-tight mt-1 ${kpi.highlight ? 'text-[#D97706]' : 'text-[#0F1E3A]'}`}>
                     {kpi.value.toLocaleString('uz-UZ')}
                   </div>
-                  <div className="text-[11.5px] text-[#64748B] mt-0.5 tabular-nums">{kpi.sub}</div>
-                </div>
+                  <div className={`text-[11.5px] mt-0.5 tabular-nums ${kpi.highlight ? 'text-[#B45309] font-semibold' : 'text-[#64748B]'}`}>
+                    {kpi.sub}
+                  </div>
+                </button>
               ))}
             </div>
           )}
@@ -1121,6 +1178,7 @@ export function AdminPanelView({
           isAdmin={isAdmin}
           onRefresh={() => void loadOverview()}
           onSyncSubscriptionToFirestore={onUpdateSubscription}
+          onReceiptsPendingChange={setTabPendingOverride}
         />
       )}
 

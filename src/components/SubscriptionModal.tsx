@@ -20,7 +20,7 @@ import {
 import type { UserProfile } from '../types.ts';
 import type { PremiumFeatureInfo } from '../lib/accessControl.ts';
 import { isValidSafeDataUrl } from '../lib/visualSanitizer.ts';
-import { PLATFORM_CONFIG, sanitizeTelegramHandle } from '../lib/platformConfig.ts';
+import { PLATFORM_CONFIG, normalizeSubBotHandle } from '../lib/platformConfig.ts';
 import { fetchWithTimeout, isFetchTimeoutError, readJsonSafe } from '../lib/http.ts';
 import { auth } from '../lib/firebase/core.ts';
 
@@ -291,7 +291,7 @@ export function SubscriptionModal({
 
   const finalPriceUzs = Math.max(0, activePlan.priceUzs - effectiveDiscountUzs);
 
-  const botHandle = sanitizeTelegramHandle(config.subBotUsername || config.botUsername);
+  const botHandle = normalizeSubBotHandle(config.subBotUsername);
   const telegramDisplay = `@${botHandle}`;
   const effectiveUserId = (userProfile?.uid || telegramCode || 'guest').replace(/[^A-Za-z0-9_-]/g, '');
   const buildTelegramSubUrl = (planId: PaidSubscriptionPlan) =>

@@ -39,6 +39,36 @@ export interface ReceiptWriteResult {
   code?: string;
 }
 
+export interface ReceiptStatusUpdateResult {
+  ok: boolean;
+  updatedCount: number;
+  skipped?: boolean;
+  databaseId: string;
+  code?: string;
+  error?: string;
+}
+
+export interface LastReceiptWriteDiagnostic {
+  ok: boolean;
+  skipped?: boolean;
+  at: number;
+  docId: string;
+  databaseId: string;
+  status: PaymentReceiptStatus;
+  code?: string;
+  error?: string;
+}
+
+let lastReceiptWriteDiagnostic: LastReceiptWriteDiagnostic | null = null;
+
+export function getLastReceiptWriteDiagnostic(): LastReceiptWriteDiagnostic | null {
+  return lastReceiptWriteDiagnostic;
+}
+
+function recordWriteDiagnostic(entry: LastReceiptWriteDiagnostic): void {
+  lastReceiptWriteDiagnostic = entry;
+}
+
 export function sanitizeReceiptDocId(raw: string): string {
   const cleaned = String(raw || '')
     .trim()
@@ -68,6 +98,7 @@ function hasExplicitAdminCredentialsEnv(): boolean {
   return Boolean(
     (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
       (process.env.FIREBASE_SERVICE_ACCOUNT_KEY || '').trim() ||
+      (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim() ||
       (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
   );
 }
@@ -122,13 +153,24 @@ export async function savePaymentReceiptToFirestore(
         '[paymentReceipts] Skipping server-side Firestore write: FIREBASE_SERVICE_ACCOUNT_JSON / GOOGLE_APPLICATION_CREDENTIALS is not configured.',
       );
     }
+    const diag: LastReceiptWriteDiagnostic = {
+      ok: false,
+      skipped: true,
+      at: Date.now(),
+      docId,
+      databaseId,
+      status: input.status,
+      code: 'missing-admin-credentials',
+      error: 'Server Admin SDK credentials are not configured.',
+    };
+    recordWriteDiagnostic(diag);
     return {
       ok: false,
       skipped: true,
       id: docId,
       databaseId,
-      code: 'missing-admin-credentials',
-      error: 'Server Admin SDK credentials are not configured.',
+      code: diag.code,
+      error: diag.error,
     };
   }
 
@@ -175,6 +217,9 @@ export async function savePaymentReceiptToFirestore(
   if (input.reviewedBy) {
     payload.reviewedBy = String(input.reviewedBy).trim().slice(0, 120);
     payload.reviewedAt = fsCtx.Timestamp.fromMillis(nowMs);
+  } else if (input.status === 'pending') {
+    payload.reviewedBy = '';
+    payload.reviewedAt = null;
   }
 
   try {
@@ -182,6 +227,13 @@ export async function savePaymentReceiptToFirestore(
       .collection(PAYMENT_RECEIPTS_COLLECTION)
       .doc(docId)
       .set(payload, { merge: true });
+    recordWriteDiagnostic({
+      ok: true,
+      at: Date.now(),
+      docId,
+      databaseId: fsCtx.databaseId,
+      status: input.status,
+    });
     return { ok: true, id: docId, databaseId: fsCtx.databaseId };
   } catch (err) {
     const code = getErrCode(err);
@@ -194,6 +246,15 @@ export async function savePaymentReceiptToFirestore(
       source: input.source,
       code,
       message,
+    });
+    recordWriteDiagnostic({
+      ok: false,
+      at: Date.now(),
+      docId,
+      databaseId: fsCtx.databaseId,
+      status: input.status,
+      code,
+      error: message.slice(0, 240),
     });
     return { ok: false, id: docId, databaseId: fsCtx.databaseId, code, error: message };
   }
@@ -213,9 +274,19 @@ export async function updatePaymentReceiptStatusInFirestore(opts: {
   amount?: number;
   expiresAt?: number | null;
   reviewedBy?: string;
-}): Promise<void> {
+}): Promise<ReceiptStatusUpdateResult> {
+  const databaseId = getFirebaseDatabaseId();
   const fsCtx = await loadLazyFirestore();
-  if (!fsCtx) return;
+  if (!fsCtx) {
+    return {
+      ok: false,
+      updatedCount: 0,
+      skipped: true,
+      databaseId,
+      code: 'missing-admin-credentials',
+      error: 'Server Admin SDK credentials are not configured.',
+    };
+  }
 
   const nowTs = fsCtx.Timestamp.fromMillis(Date.now());
   const patch: Record<string, unknown> = {
@@ -268,18 +339,48 @@ export async function updatePaymentReceiptStatusInFirestore(opts: {
         return snap.exists ? ref : null;
       }),
     );
-    const updates = existingChecks
-      .filter((ref): ref is NonNullable<typeof ref> => ref !== null)
-      .map((ref) => ref.update(patch));
-    await Promise.all(updates);
+    const existingRefs = existingChecks.filter((ref): ref is NonNullable<typeof ref> => ref !== null);
+    await Promise.all(existingRefs.map((ref) => ref.update(patch)));
+    if (existingRefs.length > 0) {
+      recordWriteDiagnostic({
+        ok: true,
+        at: Date.now(),
+        docId: existingRefs[0].id,
+        databaseId: fsCtx.databaseId,
+        status: opts.status,
+      });
+    }
+    return {
+      ok: true,
+      updatedCount: existingRefs.length,
+      databaseId: fsCtx.databaseId,
+    };
   } catch (err) {
+    const code = getErrCode(err);
+    const message = getErrMessage(err);
     console.error('[paymentReceipts] Failed to update receipt status in Firestore:', {
       projectId: getFirebaseProjectId() || '(unset)',
       databaseId: fsCtx.databaseId,
       telegramId: opts.telegramId || '',
       status: opts.status,
-      code: getErrCode(err),
-      message: getErrMessage(err),
+      code,
+      message,
     });
+    recordWriteDiagnostic({
+      ok: false,
+      at: Date.now(),
+      docId: Array.from(targetIds)[0] || opts.telegramId || 'unknown',
+      databaseId: fsCtx.databaseId,
+      status: opts.status,
+      code,
+      error: message.slice(0, 240),
+    });
+    return {
+      ok: false,
+      updatedCount: 0,
+      databaseId: fsCtx.databaseId,
+      code,
+      error: message,
+    };
   }
 }

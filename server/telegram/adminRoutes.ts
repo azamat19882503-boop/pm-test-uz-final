@@ -15,9 +15,10 @@ import {
   type TelegramDraftRecord,
 } from '../shared.js';
 import { requireAdminAuth } from '../adminAuth.js';
-import { getDefaultBotUsername, getDefaultSiteUrl } from '../platformConfig.js';
+import { getDefaultBotUsername, getDefaultSiteUrl, normalizeSubBotHandle } from '../platformConfig.js';
 import { getFirebaseDatabaseId, getFirebaseProjectId } from '../firebaseToken.js';
 import { handleTelegramFileProxy } from './fileProxy.js';
+import { getLastReceiptWriteDiagnostic } from './receiptStore.js';
 
 const INACTIVE_THRESHOLD_MS = 48 * 60 * 60 * 1000;
 const REMINDER_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -152,7 +153,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
       state.botConfig.botUsername = sanitizeString(b.botUsername, 50);
     }
     if (typeof b.subBotUsername === 'string') {
-      state.botConfig.subBotUsername = sanitizeString(b.subBotUsername, 50);
+      state.botConfig.subBotUsername = `@${normalizeSubBotHandle(sanitizeString(b.subBotUsername, 50))}`;
     }
     if (typeof b.channelUsername === 'string') {
       state.botConfig.channelUsername = sanitizeString(b.channelUsername, 64);
@@ -678,6 +679,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
     const adminCredsConfigured = Boolean(
       (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
         (process.env.FIREBASE_SERVICE_ACCOUNT_KEY || '').trim() ||
+        (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim() ||
         (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
     );
     return res.json({
@@ -686,6 +688,7 @@ export function registerTelegramAdminRoutes(app: Express): void {
       firebaseProjectId: getFirebaseProjectId() || '',
       firebaseDatabaseId: getFirebaseDatabaseId(),
       adminCredentialsConfigured: adminCredsConfigured,
+      lastReceiptWrite: getLastReceiptWriteDiagnostic(),
       adminIdsCount: adminIds.length,
       webhookSecretConfigured: Boolean((process.env.TELEGRAM_WEBHOOK_SECRET || '').trim()),
       sharedBotToken: sameToken,

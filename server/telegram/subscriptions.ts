@@ -590,7 +590,7 @@ export async function activateApprovedSubscription(
   }
   flushPersistAdminState();
 
-  await updatePaymentReceiptStatusInFirestore({
+  const updateRes = await updatePaymentReceiptStatusInFirestore({
     docIds: [userId, tgId].filter(Boolean),
     telegramId: tgId || undefined,
     status: 'approved',
@@ -600,6 +600,32 @@ export async function activateApprovedSubscription(
     expiresAt: subscriptionEndDate,
     reviewedBy: approvedBy,
   });
+  if (!updateRes.skipped && updateRes.updatedCount === 0) {
+    const upsertRes = await savePaymentReceiptToFirestore({
+      id: userId,
+      userId,
+      telegramId: tgId || userId,
+      siteUserId: refSub?.siteUserId || (userId !== tgId ? userId : undefined),
+      fullName: updated.fullName,
+      username: updated.username,
+      contact: refSub?.contact,
+      tariff: plan,
+      days,
+      amount: PLAN_PRICES[plan],
+      status: 'approved',
+      fileId: updated.receiptFileId || '',
+      receiptNote: updated.receiptNote || `${days} kunlik obuna tasdiqlandi`,
+      source: refSub?.source === 'web' ? 'web' : 'telegram',
+      hasInlineImage: Boolean(refSub?.receiptImageDataUrl),
+      expiresAt: subscriptionEndDate,
+      reviewedBy: approvedBy,
+      createdAtMs: updated.createdAt,
+      updatedAtMs: now,
+    });
+    if (!upsertRes.ok && !upsertRes.skipped) {
+      console.error('[paymentReceipts] Failed to upsert approved receipt:', upsertRes);
+    }
+  }
 
   if (botToken && tgId) {
     const envAppUrl = (process.env.APP_URL || '').trim();
@@ -722,7 +748,7 @@ export async function forwardWebReceiptToSubBot(opts: {
   };
   schedulePersistAdminState();
 
-  await savePaymentReceiptToFirestore({
+  const webSaveRes = await savePaymentReceiptToFirestore({
     id: approvalKey,
     userId: approvalKey,
     telegramId: hasRealTelegramId ? opts.referenceId : prevAppr?.telegramChatId || linkedTgId || opts.referenceId,
@@ -742,6 +768,9 @@ export async function forwardWebReceiptToSubBot(opts: {
     createdAtMs: prevAppr?.createdAt || now,
     updatedAtMs: now,
   });
+  if (!webSaveRes.ok && !webSaveRes.skipped) {
+    console.error('[paymentReceipts] Web receipt failed to persist to Firestore:', webSaveRes);
+  }
 
   if (!botToken) {
     console.warn('Web receipt saved, but neither TELEGRAM_SUB_BOT_TOKEN nor TELEGRAM_BOT_TOKEN is configured.');
@@ -871,13 +900,39 @@ export async function rejectPendingSubscription(
   }
   schedulePersistAdminState();
 
-  await updatePaymentReceiptStatusInFirestore({
+  const rejectUpdateRes = await updatePaymentReceiptStatusInFirestore({
     docIds: [userId, tgId].filter(Boolean),
     telegramId: tgId || undefined,
     status: 'rejected',
     expiresAt: null,
     reviewedBy: rejectedBy,
   });
+  if (!rejectUpdateRes.skipped && rejectUpdateRes.updatedCount === 0) {
+    const upsertRes = await savePaymentReceiptToFirestore({
+      id: userId,
+      userId,
+      telegramId: tgId || userId,
+      siteUserId: refSub?.siteUserId || (userId !== tgId ? userId : undefined),
+      fullName: updated.fullName,
+      username: updated.username,
+      contact: refSub?.contact,
+      tariff: updated.plan,
+      days: updated.days,
+      amount: updated.amountUzs,
+      status: 'rejected',
+      fileId: updated.receiptFileId || '',
+      receiptNote: updated.receiptNote || 'To‘lov cheki rad etildi',
+      source: refSub?.source === 'web' ? 'web' : 'telegram',
+      hasInlineImage: Boolean(refSub?.receiptImageDataUrl),
+      expiresAt: null,
+      reviewedBy: rejectedBy,
+      createdAtMs: updated.createdAt,
+      updatedAtMs: now,
+    });
+    if (!upsertRes.ok && !upsertRes.skipped) {
+      console.error('[paymentReceipts] Failed to upsert rejected receipt:', upsertRes);
+    }
+  }
 
   if (botToken && tgId) {
     await callTelegramApi(botToken, 'sendMessage', {
@@ -982,7 +1037,7 @@ export async function handleReceiptPhotoMessage(
   };
   flushPersistAdminState();
 
-  await savePaymentReceiptToFirestore({
+  const saveRes = await savePaymentReceiptToFirestore({
     id: approvalKey,
     userId: approvalKey,
     telegramId: tgId,
@@ -1002,6 +1057,9 @@ export async function handleReceiptPhotoMessage(
     createdAtMs: prevAppr?.createdAt || now,
     updatedAtMs: now,
   });
+  if (!saveRes.ok && !saveRes.skipped) {
+    console.error('[paymentReceipts] Webhook failed to persist receipt:', saveRes);
+  }
 
   if (botToken) {
     await callTelegramApi(botToken, 'sendMessage', {

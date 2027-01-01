@@ -46,6 +46,7 @@ import {
   getDefaultBotUsername,
   getDefaultChannelUsername,
   getDefaultSubBotUsername,
+  normalizeSubBotHandle,
 } from './platformConfig.js';
 import {
   getEnvAdminEmails,
@@ -277,7 +278,7 @@ export function registerAdminRoutes(app: Express): void {
       (state.botConfig.discountCode || '').trim() && (state.botConfig.discountPercent || 0) > 0,
     );
     return res.json({
-      subBotUsername: state.botConfig.subBotUsername || getDefaultSubBotUsername(),
+      subBotUsername: `@${normalizeSubBotHandle(state.botConfig.subBotUsername || getDefaultSubBotUsername())}`,
       botUsername: state.botConfig.botUsername || getDefaultBotUsername(),
       channelUsername: state.botConfig.channelUsername || getDefaultChannelUsername(),
       cardNumber: getPaymentCardNumber(state),
