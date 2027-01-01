@@ -3,8 +3,8 @@ import { pickSeedFallbackClones, validateAiCloneQuestions } from '../../lib/dyna
 import type { CloneQuestion, Question } from '../../types.ts';
 import { fetchWithTimeout, isFetchTimeoutError, readJsonSafe } from '../../lib/http.ts';
 
-const HINT_FETCH_TIMEOUT_MS = 18_000;
-const EXPLAIN_FETCH_TIMEOUT_MS = 28_000;
+const HINT_FETCH_TIMEOUT_MS = 45_000;
+const EXPLAIN_FETCH_TIMEOUT_MS = 45_000;
 const CLONE_BATCH_FETCH_TIMEOUT_MS = 38_000;
 const HINT_ERROR_MESSAGE = "Ustoz yordamini yuklab bo‘lmadi. Iltimos, qayta urinib ko‘ring.";
 
@@ -141,6 +141,13 @@ export function useSessionAi({
 
       if (!res.ok || !data?.hint) {
         console.error('Hint API failed:', res.status, data?.error || rawText.slice(0, 200));
+        const fallbackExplanation = currentQuestion.explanation?.trim();
+        if (fallbackExplanation) {
+          setHintText(fallbackExplanation);
+          setHintStep(nextStep);
+          setHintError('');
+          return;
+        }
         setHintError(data?.error || HINT_ERROR_MESSAGE);
         return;
       }
@@ -153,6 +160,13 @@ export function useSessionAi({
         console.error(`Hint request timed out after ${HINT_FETCH_TIMEOUT_MS}ms`);
       } else {
         console.error('Hint request error:', err);
+      }
+      const fallbackExplanation = currentQuestion.explanation?.trim();
+      if (fallbackExplanation) {
+        setHintText(fallbackExplanation);
+        setHintStep(nextStep);
+        setHintError('');
+        return;
       }
       setHintError(HINT_ERROR_MESSAGE);
     } finally {
@@ -201,6 +215,12 @@ export function useSessionAi({
       const data = await readJsonSafe<{ explanation?: string; error?: string }>(res);
       if (explainRunIdRef.current !== runId) return;
       if (!res.ok || !data?.explanation) {
+        const fallbackExplanation = currentQuestion.explanation?.trim();
+        if (fallbackExplanation) {
+          setAiExplainText(fallbackExplanation);
+          setAiExplainError('');
+          return;
+        }
         setAiExplainError(data?.error || 'Tushuntirish olib bo‘lmadi. Qayta urinib ko‘ring.');
         return;
       }
@@ -208,6 +228,12 @@ export function useSessionAi({
       void onAiUsed();
     } catch (err) {
       if (explainRunIdRef.current !== runId) return;
+      const fallbackExplanation = currentQuestion.explanation?.trim();
+      if (fallbackExplanation) {
+        setAiExplainText(fallbackExplanation);
+        setAiExplainError('');
+        return;
+      }
       setAiExplainError(
         isFetchTimeoutError(err) ? err.message : 'Tarmoq xatoligi. Internet aloqasini tekshiring.',
       );

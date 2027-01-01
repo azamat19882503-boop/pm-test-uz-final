@@ -4,7 +4,9 @@ import {
   ai,
   AI_CHAT_TIMEOUT_MS,
   AI_EXPLAIN_TIMEOUT_MS,
+  AI_HINT_TIMEOUT_MS,
   AI_TIMEOUT_MSG_UZ,
+  FAST_TUTOR_MODEL_NAME,
   getApiErrorMessage,
   hasConfiguredGeminiKey,
   MODEL_NAME,
@@ -41,12 +43,9 @@ export function registerTutorRoutes(app: Express): void {
         `To'g'ri javob: ${correctOption}`,
         baseExplanation ? `Metodik asos: ${baseExplanation}` : '',
         '',
-        "Ushbu savolni 9–11 yoshli o'zbek o'quvchisi tushunadigan sodda, aniq va xotirjam o'zbek tilida tushuntirib ber.",
-        "Tuzilishi:",
-        "1) Hayotiy misol (kerak bo'lsa, olma, non, daftar, avtobus kabi tanish narsalar bilan).",
-        "2) Qadamma-qadam yechim (3 ta qisqa band).",
-        "3) Eslab qolish qoidasi (1 ta qisqa jumla).",
-        "Kirish maqtovlari va dalda beruvchi iboralarni (masalan: 'Barakalla', 'Harakat qilganing juda yaxshi', 'Ajoyib', 'Ofarin', 'Hechqisi yo'q', 'Balli') umuman ishlatma — darhol tushuntirishdan boshla.",
+        "Ushbu savolni 9–11 yoshli o'quvchi tushunadigan sodda o'zbek tilida 3–4 ta qisqa va tushunarli bosqichdan iborat ixcham matn shaklida tushuntirib ber.",
+        "Har bir bosqich 1–2 qisqa gapdan oshmasin (1), 2), 3), 4) ko'rinishida).",
+        "Kirish maqtovlari va dalda beruvchi iboralarni ('Barakalla', 'Ajoyib', 'Ofarin', 'Hechqisi yo'q', 'Balli') ishlatma — darhol 1-bosqichdan boshla.",
         "Hech qanday murakkab atama va markdown sarlavha belgilarini (#) ishlatma.",
       ]
         .filter(Boolean)
@@ -55,11 +54,10 @@ export function registerTutorRoutes(app: Express): void {
       const interaction = await runWithTimeout(
         () =>
           ai.interactions.create({
-            model: MODEL_NAME,
+            model: FAST_TUTOR_MODEL_NAME,
             input,
             system_instruction:
-              "Sen PM-Ustoz ta’lim platformasidagi aniq, bosiq va tajribali shaxsiy repetitorisan. O‘zbekistonlik 3–4-sinf o‘quvchilarini Prezident maktablari imtihoniga tayyorlaysan. Hech qachon o‘zingni sun’iy intellekt, AI, bot yoki dastur deb atama. ‘Barakalla’, ‘Ajoyib’, ‘Ofarin’, ‘Balli’, ‘Harakat qilganing juda yaxshi’, ‘Hechqisi yo‘q’ kabi maqtov yoki yupatish iboralarini ishlatma — javobni darhol mazmunli tushuntirish bilan boshla. Faqat toza, sodda va zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) javob ber. Javob 180 so‘zdan oshmasin.",
-            generation_config: { thinking_level: 'low' },
+              "Sen PM-Ustoz platformasidagi aniq va tajribali shaxsiy repetitorisan. O‘zbekistonlik 3–4-sinf o‘quvchilarini Prezident maktablari imtihoniga tayyorlaysan. O‘zingni AI yoki bot deb atama. Maqtov iboralarisiz darhol 3–4 ta qisqa bosqichli yechimni zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) yoz. Javob juda ixcham (maksimal 110 so‘z) bo‘lsin.",
             store: false,
           }),
         AI_EXPLAIN_TIMEOUT_MS,
@@ -122,9 +120,9 @@ export function registerTutorRoutes(app: Express): void {
         `Yordam bosqichi: ${hintStep}/2`,
         '',
         hintStep === 1
-          ? "O'quvchiga tayyor javobni yoki variant harfini (A/B/C/D) MUTLAQO aytmasdan, birinchi qadamni ko'rsatadigan 1 ta yo'naltiruvchi savol va qisqa ishora ber."
-          : "O'quvchi hali ham o'ylanyapti. Tayyor javobni yoki variant harfini aytmasdan, masalani qaysi amal yoki mantiqiy qoida bilan yechishni yana bir pog'ona aniqroq tushuntir.",
-        "Hech qachon maqtov so'zlari ('Barakalla', 'Ajoyib', 'Ofarin') ishlatma. Faqat toza o'zbek lotin alifbosida, maksimal 75 so'z.",
+          ? "O'quvchiga tayyor javobni yoki variant harfini (A/B/C/D) MUTLAQO aytmasdan, 3 ta qisqa va tushunarli bosqichda (1), 2), 3)) birinchi qadam va yo'naltiruvchi ishora ber."
+          : "O'quvchi hali ham o'ylanyapti. Tayyor javobni yoki variant harfini aytmasdan, 3–4 ta qisqa bosqichda (1), 2), 3)) qaysi amal yoki mantiqiy qoida bilan yechishni aniqroq ko'rsat.",
+        "Hech qachon maqtov so'zlari ('Barakalla', 'Ajoyib', 'Ofarin') va markdown sarlavha (#) ishlatma. Faqat toza o'zbek lotin alifbosida, ixcham (maksimal 80 so'z).",
       ]
         .filter(Boolean)
         .join('\n');
@@ -132,14 +130,13 @@ export function registerTutorRoutes(app: Express): void {
       const interaction = await runWithTimeout(
         () =>
           ai.interactions.create({
-            model: MODEL_NAME,
+            model: FAST_TUTOR_MODEL_NAME,
             input,
             system_instruction:
-              "Sen Sokratik usulda dars beruvchi Prezident maktabi repetitorisan. O'quvchiga HECH QACHON tayyor javobni, yakuniy sonni yoki A/B/C/D variant harfini aytma. Faqat fikrlashga undovchi qisqa ishora va yo'naltiruvchi savol ber. O'zingni AI yoki bot deb atama. Faqat o'zbek lotin alifbosida yoz.",
-            generation_config: { thinking_level: 'minimal' },
+              "Sen Sokratik usulda dars beruvchi Prezident maktabi repetitorisan. O'quvchiga HECH QACHON tayyor javobni, yakuniy sonni yoki A/B/C/D variant harfini aytma. Javobni 3–4 ta juda qisqa va tushunarli bosqich (1), 2), 3)) shaklida ber. O'zingni AI yoki bot deb atama. Faqat o'zbek lotin alifbosida yoz.",
             store: false,
           }),
-        15_000,
+        AI_HINT_TIMEOUT_MS,
         AI_TIMEOUT_MSG_UZ,
       );
 
