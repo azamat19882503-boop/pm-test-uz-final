@@ -13,6 +13,7 @@ export const audioAi = new GoogleGenAI({
 });
 
 export const MODEL_NAME = 'gemini-helium';
+export const STUDY_PLAN_MODEL_NAME = 'gemini-2.5-flash';
 export const BOOK_EXTRACT_MODEL_NAME = 'gemini-2.5-flash';
 export const TTS_MODEL_NAME = 'gemini-3.8-flash-lite-tts';
 
@@ -21,7 +22,7 @@ export const AI_EXPLAIN_TIMEOUT_MS = 25_000;
 export const AI_CLONE_TIMEOUT_MS = 25_000;
 export const AI_CHAT_TIMEOUT_MS = 20_000;
 export const AI_WEEKLY_REPORT_TIMEOUT_MS = 22_000;
-export const AI_STUDY_PLAN_TIMEOUT_MS = 28_000;
+export const AI_STUDY_PLAN_TIMEOUT_MS = 50_000;
 export const AI_CLONE_BATCH_TIMEOUT_MS = 35_000;
 
 export const AI_TIMEOUT_MSG_UZ =

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CalendarDays, CheckCircle2, Circle, Loader2, Sparkles } from 'lucide-react';
+import { CalendarDays, CheckCircle2, Circle, Loader2 } from 'lucide-react';
 import type { IrtLevel, StudyPlanData } from '../types.ts';
 import { fetchWithTimeout, readJsonSafe } from '../lib/http.ts';
 
@@ -48,7 +48,7 @@ export function StudyPlanWidget({
             weakTopics,
           }),
         },
-        32_000,
+        55_000,
       );
       const data = await readJsonSafe<{ plan?: StudyPlanData; error?: string }>(res);
       if (!res.ok || !data?.plan?.days?.length) {
@@ -130,11 +130,7 @@ export function StudyPlanWidget({
             disabled={loading}
             className="btn-primary-soft h-10 px-5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
-            {loading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
+            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>{plan ? 'Jadvalni yangilash' : 'Reja tuzish'}</span>
           </button>
         </div>

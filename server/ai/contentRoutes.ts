@@ -12,6 +12,7 @@ import {
   MODEL_NAME,
   runWithTimeout,
   stripJsonCodeFences,
+  STUDY_PLAN_MODEL_NAME,
 } from './shared.js';
 
 export function registerContentRoutes(app: Express): void {
@@ -201,24 +202,25 @@ export function registerContentRoutes(app: Express): void {
 
       const input = [
         `O'quvchi: ${studentName}`,
-        `Imtihongacha qolgan kun: ${daysLeft} kun`,
-        `Kunlik ajratilgan vaqt: ${dailyMinutes} daqiqa`,
-        `Joriy IRT darajasi: ${irtLevel}`,
+        `Imtihongacha: ${daysLeft} kun`,
+        `Kunlik vaqt: ${dailyMinutes} daq`,
+        `IRT daraja: ${irtLevel}`,
         `Zaif mavzular: ${weakTopics.length > 0 ? weakTopics.join(', ') : 'Aralash takrorlash'}`,
         '',
-        "Ushbu o'quvchi uchun 7 kunlik (Dushanba–Yakshanba) aniq, charchatmaydigan va Prezident maktabi imtihoniga yo'naltirilgan kunlik o'quv jadvali tuz.",
-        "Har bir kun uchun fokus mavzusi, tavsiya qilinadigan rejim (Skill Tree / Dinamik generator / OMR / Tezkor hisob / Fazoviy 3D / Xatolar savatchasi) va aniq bajariladigan vazifa matnini ber.",
-        "Barcha matnlar faqat toza o'zbek lotin alifbosida bo'lsin.",
+        "7 kunlik (Dushanba–Yakshanba) ixcham JSON o'quv reja tuz. Faqat o'zbek lotin alifbosida, ortiqcha izohsiz:",
+        '- summary: ko‘pi bilan 1 qisqa jumla (120 belgigacha).',
+        '- focus: 2–4 so‘zlik mavzu.',
+        '- modeLabel: faqat 1–3 so‘z (Skill Tree / Dinamik generator / OMR / Tezkor hisob / Fazoviy 3D / Xatolar savatchasi / Mock-olimpiada).',
+        '- task: 1 qisqa aniq vazifa (12–15 so‘zgacha).',
       ].join('\n');
 
       const interaction = await runWithTimeout(
         () =>
           ai.interactions.create({
-            model: MODEL_NAME,
+            model: STUDY_PLAN_MODEL_NAME,
             input,
             system_instruction:
-              "Sen Prezident maktabi metodisti va shaxsiy murabbiysan. Faqat amaliy, qisqa va muvozanatli 7 kunlik reja tuz. Yakshanba kunini yengil Mock-olimpiada va ota-ona tahliliga ajrat.",
-            generation_config: { thinking_level: 'low' },
+              "Sen Prezident maktabi metodistisan. Faqat ixcham, qisqa JSON qaytar (7 kun: Dushanba–Yakshanba). Yakshanba: yengil Mock-olimpiada va ota-ona tahlili.",
             store: false,
             response_format: {
               type: 'text',
@@ -226,17 +228,17 @@ export function registerContentRoutes(app: Express): void {
               schema: {
                 type: 'object',
                 properties: {
-                  summary: { type: 'string', description: 'Rejaning 1–2 jumlalik qisqa maqsadi.' },
+                  summary: { type: 'string', description: '1 qisqa jumla (max 120 belgi).' },
                   days: {
                     type: 'array',
                     items: {
                       type: 'object',
                       properties: {
-                        day: { type: 'string' },
-                        focus: { type: 'string' },
-                        minutes: { type: 'integer' },
-                        modeLabel: { type: 'string' },
-                        task: { type: 'string' },
+                        day: { type: 'string', description: 'Hafta kuni (Dushanba–Yakshanba).' },
+                        focus: { type: 'string', description: '2–4 so‘zlik fokus mavzu.' },
+                        minutes: { type: 'integer', description: 'Daqiqa soni.' },
+                        modeLabel: { type: 'string', description: '1–3 so‘zlik rejim nomi.' },
+                        task: { type: 'string', description: '1 qisqa vazifa (max 15 so‘z).' },
                       },
                       required: ['day', 'focus', 'minutes', 'modeLabel', 'task'],
                     },
@@ -261,10 +263,21 @@ export function registerContentRoutes(app: Express): void {
       } catch {
         return res.status(502).json({ error: "O'quv jadvali noto'g'ri JSON formatda qaytdi. Qayta urinib ko'ring." });
       }
+      const rawDays = Array.isArray(parsed?.days) ? parsed.days.slice(0, 7) : [];
+      const days = rawDays
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          day: sanitizeString(item.day, 32) || 'Kun',
+          focus: sanitizeString(item.focus, 80) || 'Aralash takrorlash',
+          minutes: Math.max(10, Math.min(180, Math.round(Number(item.minutes) || dailyMinutes))),
+          modeLabel: sanitizeString(item.modeLabel, 48) || 'Skill Tree',
+          task: sanitizeString(item.task, 180),
+        }))
+        .filter((item) => item.task.length > 0);
       return res.json({
         plan: {
-          summary: String(parsed?.summary || '').slice(0, 300),
-          days: Array.isArray(parsed?.days) ? parsed.days.slice(0, 7) : [],
+          summary: String(parsed?.summary || '').trim().slice(0, 220),
+          days,
         },
       });
     } catch (err) {
