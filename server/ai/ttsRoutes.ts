@@ -52,10 +52,11 @@ export function registerTtsRoutes(app: Express): void {
       }
 
       const langParam = req.body?.lang === 'en' ? 'en' : 'uz';
+      const subject = sanitizeString(req.body?.subject, 40).toLowerCase();
       const preparedText =
         langParam === 'en'
-          ? rawText.replace(/\s+/g, ' ').trim().slice(0, 750)
-          : normalizeUzbekTextForTts(rawText, 2200);
+          ? normalizeUzbekTextForTts(rawText, 750, { subject: 'ingliz_tili', lang: 'en' })
+          : normalizeUzbekTextForTts(rawText, 2200, { subject, lang: 'uz' });
 
       if (!preparedText) {
         return res.status(400).json({ error: 'O‘qiladigan matn bo‘sh bo‘lishi mumkin emas.' });

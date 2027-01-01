@@ -37,6 +37,7 @@ interface AudioHintButtonProps {
   label?: string;
   compact?: boolean;
   lang?: 'auto' | 'uz' | 'en';
+  subject?: string;
 }
 
 function detectIsEnglishText(raw: string): boolean {
@@ -74,6 +75,7 @@ export function AudioHintButton({
   label = 'Ovozli tinglash',
   compact = false,
   lang = 'auto',
+  subject,
 }: AudioHintButtonProps) {
   const [loading, setLoading] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -183,7 +185,8 @@ export function AudioHintButton({
     const runId = ++activeRunIdRef.current;
     const effectiveLang: 'uz' | 'en' =
       lang === 'en' ? 'en' : lang === 'uz' ? 'uz' : detectIsEnglishText(cleanText) ? 'en' : 'uz';
-    const cacheKey = `${effectiveLang}:${cleanText}`;
+    const normalizedSubject = subject?.trim().toLowerCase() || '';
+    const cacheKey = `${effectiveLang}:${normalizedSubject}:${cleanText}`;
 
     // 1. Replay instantly from memory cache without calling the backend
     const cachedUrl = getCachedAudioUrl(cacheKey);
@@ -211,6 +214,7 @@ export function AudioHintButton({
         body: JSON.stringify({
           text: cleanText,
           lang: effectiveLang,
+          ...(normalizedSubject ? { subject: normalizedSubject } : {}),
         }),
         signal: controller.signal,
       });

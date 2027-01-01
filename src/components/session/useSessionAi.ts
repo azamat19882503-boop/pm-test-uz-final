@@ -8,6 +8,59 @@ const EXPLAIN_FETCH_TIMEOUT_MS = 45_000;
 const CLONE_BATCH_FETCH_TIMEOUT_MS = 38_000;
 const HINT_ERROR_MESSAGE = "Ustoz yordamini yuklab bo‘lmadi. Iltimos, qayta urinib ko‘ring.";
 
+export interface AiExplainDebugInfo {
+  model: string;
+  status: number;
+}
+
+function buildClientFallbackDetailedExplanation(
+  question: Question,
+  selectedOptionIdx: number | null,
+): string {
+  const correctOption = question.options[question.correctIndex] || '';
+  const selectedOption =
+    selectedOptionIdx !== null ? question.options[selectedOptionIdx] || '' : '';
+  const isCorrect =
+    selectedOptionIdx !== null && selectedOptionIdx === question.correctIndex;
+  const topicLabel = (question.topic || '').trim();
+  const baseExplanation = (question.explanation || '').trim();
+
+  const rawSteps = baseExplanation
+    .replace(/\s*(?:→|=>|->|⇒)\s*/g, '. ')
+    .replace(/\r?\n+/g, '. ')
+    .replace(/;\s+/g, '. ')
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.replace(/^[•●▪▸►\-*]\s*/, '').replace(/[.\s]+$/, '').trim())
+    .filter((part) => part.length > 0);
+
+  const step1 = topicLabel
+    ? `Bu «${topicLabel}» mavzusidagi savolda shartdagi berilgan ma’lumotlarni tartib bilan qo‘llab, to‘g‘ri variantni topishimiz kerak.`
+    : 'Bu savolda shartdagi asosiy ma’lumotlarni ajratib olib, tartib bilan to‘g‘ri javobni topishimiz kerak.';
+
+  const step2Lines =
+    rawSteps.length > 0
+      ? rawSteps.map((s, idx) => `${idx + 1}-qadam: ${s}.`)
+      : [
+          '1-qadam: Savol shartidagi sonlar va kalit so‘zlarni diqqat bilan o‘qing.',
+          `2-qadam: Shartdagi bog‘lanishni qo‘llab hisoblaganda natija «${correctOption}» ga keladi.`,
+        ];
+
+  const step3 = isCorrect
+    ? `Siz to‘g‘ri variantni («${correctOption}») tanladingiz. Bunday savollarda boshqa o‘quvchilar ko‘pincha shoshilib oraliq natijani belgilab qo‘yishadi.`
+    : selectedOption
+      ? `Siz tanlagan «${selectedOption}» varianti yakuniy natijaga mos kelmadi. Bunday masalalarda ko‘pincha shoshilib oraliq bosqichni belgilash yoki amallar ketma-ketligida adashish uchraydi — keyingi safar har bir qadamni alohida tekshirib ko‘ring.`
+      : 'Bunday savollarda chalg‘ituvchi variantlarga tushmaslik uchun shartdagi asosiy ma’lumotlarni ajratib olib, har bir amalni ketma-ket bajaring.';
+
+  const step4 = `Yuqoridagi qadamlarni qayta solishtirib ko‘rsak, savol shartiga to‘liq mos keladigan to‘g‘ri javob — «${correctOption}».`;
+
+  return [
+    `1. Masala shartini tushunish:\n${step1}`,
+    `2. Qadam-baqadam yechish:\n${step2Lines.join('\n')}`,
+    `3. Xatolik tahlili:\n${step3}`,
+    `4. Tekshirish va xulosa:\n${step4}`,
+  ].join('\n\n');
+}
+
 interface UseSessionAiParams {
   currentQuestion: Question | null;
   selectedOption: number | null;
@@ -31,6 +84,7 @@ export function useSessionAi({
   const [aiExplainText, setAiExplainText] = useState('');
   const [aiExplainLoading, setAiExplainLoading] = useState(false);
   const [aiExplainError, setAiExplainError] = useState('');
+  const [aiExplainDebug, setAiExplainDebug] = useState<AiExplainDebugInfo | null>(null);
   const explainAbortRef = useRef<AbortController | null>(null);
   const explainRunIdRef = useRef(0);
 
@@ -73,6 +127,7 @@ export function useSessionAi({
     setAiExplainText('');
     setAiExplainLoading(false);
     setAiExplainError('');
+    setAiExplainDebug(null);
     if (includeTwins) {
       twinsRunIdRef.current += 1;
       if (twinsAbortRef.current) {
@@ -192,6 +247,7 @@ export function useSessionAi({
 
     setAiExplainLoading(true);
     setAiExplainError('');
+    setAiExplainDebug(null);
     try {
       const res = await fetchWithTimeout(
         '/api/ai/explain',
@@ -213,19 +269,44 @@ export function useSessionAi({
         },
         EXPLAIN_FETCH_TIMEOUT_MS,
       );
-      const data = await readJsonSafe<{ explanation?: string; error?: string }>(res);
+      const data = await readJsonSafe<{
+        explanation?: string;
+        fallback?: boolean;
+        debug?: AiExplainDebugInfo;
+        error?: string;
+      }>(res);
       if (explainRunIdRef.current !== runId) return;
       if (!res.ok || !data?.explanation) {
-        setAiExplainError(data?.error || 'Batafsil tushuntirish olib bo‘lmadi. Qayta urinib ko‘ring.');
+        const fallbackText = buildClientFallbackDetailedExplanation(
+          currentQuestion,
+          selectedOption,
+        );
+        setAiExplainText(fallbackText);
+        setAiExplainError('');
+        setAiExplainDebug(
+          data?.debug?.model
+            ? data.debug
+            : { model: 'gemini-2.5-flash', status: res.status || 500 },
+        );
         return;
       }
       setAiExplainText(data.explanation);
-      void onAiUsed();
+      setAiExplainDebug(data.fallback && data.debug ? data.debug : null);
+      if (!data.fallback) {
+        void onAiUsed();
+      }
     } catch (err) {
       if (explainRunIdRef.current !== runId) return;
-      setAiExplainError(
-        isFetchTimeoutError(err) ? err.message : 'Tarmoq xatoligi. Internet aloqasini tekshiring.',
+      const fallbackText = buildClientFallbackDetailedExplanation(
+        currentQuestion,
+        selectedOption,
       );
+      setAiExplainText(fallbackText);
+      setAiExplainError('');
+      setAiExplainDebug({
+        model: 'gemini-2.5-flash',
+        status: isFetchTimeoutError(err) ? 504 : 0,
+      });
     } finally {
       if (explainAbortRef.current === controller) {
         explainAbortRef.current = null;
@@ -324,6 +405,7 @@ export function useSessionAi({
     aiExplainText,
     aiExplainLoading,
     aiExplainError,
+    aiExplainDebug,
     twins,
     twinsLoading,
     twinsError,

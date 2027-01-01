@@ -10,35 +10,96 @@ import {
   hasConfiguredGeminiKey,
 } from './shared.js';
 
+function splitExplanationSteps(baseExplanation: string): string[] {
+  if (!baseExplanation.trim()) return [];
+  const normalized = baseExplanation
+    .replace(/\s*(?:→|=>|->|⇒)\s*/g, '. ')
+    .replace(/\r?\n+/g, '. ')
+    .replace(/;\s+/g, '. ');
+  return normalized
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.replace(/^[•●▪▸►\-*]\s*/, '').replace(/[.\s]+$/, '').trim())
+    .filter((part) => part.length > 0);
+}
+
+function buildFallbackDetailedExplanation(params: {
+  topic: string;
+  selectedOption: string;
+  correctOption: string;
+  isStudentCorrect: boolean;
+  baseExplanation: string;
+}): string {
+  const topicLabel = params.topic.trim() || 'ushbu';
+  const steps = splitExplanationSteps(params.baseExplanation);
+
+  const step1 = params.topic.trim()
+    ? `Bu «${topicLabel}» mavzusidagi savolda shartdagi berilgan ma’lumotlarni tartib bilan qo‘llab, to‘g‘ri variantni topishimiz kerak.`
+    : 'Bu savolda shartdagi asosiy ma’lumotlarni ajratib olib, tartib bilan to‘g‘ri javobni topishimiz kerak.';
+
+  const step2Lines =
+    steps.length > 0
+      ? steps.map((s, idx) => `${idx + 1}-qadam: ${s}.`)
+      : [
+          '1-qadam: Savol shartidagi sonlar va kalit so‘zlarni diqqat bilan o‘qing.',
+          `2-qadam: Shartdagi bog‘lanishni qo‘llab hisoblaganda natija «${params.correctOption}» ga keladi.`,
+        ];
+
+  const step3 = params.isStudentCorrect
+    ? `Siz to‘g‘ri variantni («${params.correctOption}») tanladingiz. Bunday savollarda boshqa o‘quvchilar ko‘pincha shoshilib oraliq natijani belgilab qo‘yishadi.`
+    : params.selectedOption
+      ? `Siz tanlagan «${params.selectedOption}» varianti yakuniy natijaga mos kelmadi. Bunday masalalarda ko‘pincha shoshilib oraliq bosqichni belgilash yoki amallar ketma-ketligida adashish uchraydi — keyingi safar har bir qadamni alohida tekshirib ko‘ring.`
+      : 'Bunday savollarda chalg‘ituvchi variantlarga tushmaslik uchun shartdagi asosiy ma’lumotlarni ajratib olib, har bir amalni ketma-ket bajaring.';
+
+  const step4 = `Yuqoridagi qadamlarni qayta solishtirib ko‘rsak, savol shartiga to‘liq mos keladigan to‘g‘ri javob — «${params.correctOption}».`;
+
+  return [
+    `1. Masala shartini tushunish:\n${step1}`,
+    `2. Qadam-baqadam yechish:\n${step2Lines.join('\n')}`,
+    `3. Xatolik tahlili:\n${step3}`,
+    `4. Tekshirish va xulosa:\n${step4}`,
+  ].join('\n\n');
+}
+
 export function registerTutorRoutes(app: Express): void {
   // 1. Child-friendly AI explanation for a wrong (or curious) answer
   app.post('/api/ai/explain', async (req: Request, res: Response) => {
+    const promptText = sanitizeString(req.body?.prompt, 600);
+    const options: string[] = Array.isArray(req.body?.options)
+      ? req.body.options.slice(0, 4).map((o: unknown) => sanitizeString(o, 200))
+      : [];
+    const selectedOption = sanitizeString(req.body?.selectedOption, 200);
+    const correctOption = sanitizeString(req.body?.correctOption, 200);
+    const subject = sanitizeString(req.body?.subject, 40);
+    const topic = sanitizeString(req.body?.topic, 100);
+    const grade = sanitizeString(req.body?.grade, 20) || '4-sinf';
+    const baseExplanation = sanitizeString(req.body?.explanation, 800);
+
+    if (!promptText || !correctOption) {
+      return res.status(400).json({ error: "Savol va to'g'ri javob maydonlari majburiy." });
+    }
+
+    const isStudentCorrect = Boolean(
+      selectedOption &&
+        selectedOption.trim().toLowerCase() === correctOption.trim().toLowerCase(),
+    );
+
+    const buildFallbackPayload = (model: string, status: number) => ({
+      explanation: buildFallbackDetailedExplanation({
+        topic,
+        selectedOption,
+        correctOption,
+        isStudentCorrect,
+        baseExplanation,
+      }),
+      fallback: true,
+      debug: { model, status },
+    });
+
     try {
       if (!hasConfiguredGeminiKey()) {
-        return res.status(503).json({
-          error: "Ustoz yordamchisi vaqtincha band. Iltimos, birozdan keyin qayta urinib ko‘ring.",
-        });
+        console.warn('/api/ai/explain: GEMINI_API_KEY is not configured; returning fallback.');
+        return res.json(buildFallbackPayload('gemini-2.5-flash', 503));
       }
-
-      const promptText = sanitizeString(req.body?.prompt, 600);
-      const options: string[] = Array.isArray(req.body?.options)
-        ? req.body.options.slice(0, 4).map((o: unknown) => sanitizeString(o, 200))
-        : [];
-      const selectedOption = sanitizeString(req.body?.selectedOption, 200);
-      const correctOption = sanitizeString(req.body?.correctOption, 200);
-      const subject = sanitizeString(req.body?.subject, 40);
-      const topic = sanitizeString(req.body?.topic, 100);
-      const grade = sanitizeString(req.body?.grade, 20) || '4-sinf';
-      const baseExplanation = sanitizeString(req.body?.explanation, 800);
-
-      if (!promptText || !correctOption) {
-        return res.status(400).json({ error: "Savol va to'g'ri javob maydonlari majburiy." });
-      }
-
-      const isStudentCorrect = Boolean(
-        selectedOption &&
-          selectedOption.trim().toLowerCase() === correctOption.trim().toLowerCase(),
-      );
 
       const formattedOptions =
         options.length > 0
@@ -86,18 +147,23 @@ export function registerTutorRoutes(app: Express): void {
 
       const explanation = interaction.output_text?.trim();
       if (!explanation) {
-        return res.status(502).json({ error: "Tushuntirish olib bo'lmadi. Qayta urinib ko'ring." });
+        return res.json(buildFallbackPayload('gemini-2.5-flash', 502));
       }
 
       return res.json({ explanation });
     } catch (err) {
       const mapped = getApiErrorMessage(err);
-      console.error('/api/ai/explain error:', {
+      console.error('/api/ai/explain error (returning fallback):', {
         status: mapped.status,
         debug: mapped.debug,
         message: err instanceof Error ? err.message : String(err),
       });
-      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
+      return res.json(
+        buildFallbackPayload(
+          mapped.debug?.model || 'gemini-2.5-flash',
+          mapped.debug?.status || mapped.status || 500,
+        ),
+      );
     }
   });
 

@@ -56,7 +56,7 @@ function threeDigitsToUzbek(n: number): string {
   const ones = rest % 10;
 
   if (hundreds > 0) {
-    parts.push(hundreds === 1 ? 'yuz' : `${UZ_ONES[hundreds]} yuz`);
+    parts.push(`${UZ_ONES[hundreds]} yuz`);
   }
   if (tens > 0) {
     parts.push(UZ_TENS[tens]);
@@ -79,7 +79,7 @@ function integerToUzbekWords(n: number): string {
   const remainder = n % 1000;
 
   if (thousands > 0) {
-    parts.push(thousands === 1 ? 'ming' : `${threeDigitsToUzbek(thousands)} ming`);
+    parts.push(`${threeDigitsToUzbek(thousands)} ming`);
   }
   if (remainder > 0) {
     parts.push(threeDigitsToUzbek(remainder));
@@ -264,15 +264,46 @@ function normalizeMathAndUnits(text: string): string {
     return `${prefix}${ORDINAL_UZ_MAP[n] || toUzbekOrdinalWord(integerToUzbekWords(Number(n)))}: `;
   });
 
-  // Common Uzbek ordinals like "3-sinf", "2-qadam", "5-kun", "1-bob"
+  // General Uzbek ordinals like "1-quvur", "2-quvur", "3-sinf", "2-qadam", "5-kun"
+  const NON_ORDINAL_SUFFIXES = new Set([
+    'sm',
+    'cm',
+    'mm',
+    'dm',
+    'km',
+    'kg',
+    'ml',
+    'm',
+    'g',
+    'l',
+    's',
+    'daq',
+    'min',
+    'sek',
+    'ga',
+    'ka',
+    'qa',
+    'da',
+    'ta',
+    'dan',
+    'tan',
+    'ni',
+    'ning',
+    'gacha',
+    'lar',
+    'tadan',
+  ]);
   out = out.replace(
-    /(\d+)-(sinf|qadam|kun|bob|bet|sahifa|masala|misol|qism|tur|daraja|o[‘'’`]?rin|joy|guruh|raqam|variant)\b/gi,
-    (_m, n: string, noun: string) => {
+    /(?<![\d-])(\d+)-([a-zA-ZўқғҳЎҚҒҲ][a-zA-ZўқғҳЎҚҒҲ‘'’`]*)/g,
+    (match, n: string, word: string) => {
+      if (NON_ORDINAL_SUFFIXES.has(word.toLowerCase())) {
+        return match;
+      }
       const val = Number(n);
       if (Number.isInteger(val) && val >= 0 && val <= 1_000_000) {
-        return `${toUzbekOrdinalWord(integerToUzbekWords(val))} ${noun}`;
+        return `${toUzbekOrdinalWord(integerToUzbekWords(val))} ${word}`;
       }
-      return _m;
+      return match;
     },
   );
 
@@ -314,6 +345,34 @@ function normalizeMathAndUnits(text: string): string {
   const UNIT_PATTERN =
     '(?:\\d|kilometr|santimetr|detsimetr|millimetr|metr|kilogramm|gramm|millilitr|litr|soat|daqiqa|soniya|foiz|gradus|so‘m)';
 
+  // Subtraction before fractions so "3/6 - 1/6" keeps its operator cleanly
+  out = out
+    .replace(/−/g, ' ayiruv ')
+    .replace(new RegExp(`(${UNIT_PATTERN})\\s*-\\s*(?=\\d)`, 'gi'), '$1 ayiruv ')
+    .replace(/(\d)\s+[–—]\s+(?=\d)/g, '$1 ayiruv ')
+    .replace(/(\d+)\s*[–—]\s*(\d+)/g, '$1 dan $2 gacha');
+
+  // Common fractions written tightly as "surat/maxraj" (e.g., 1/3, 1/6, 2/6, 3/6, 1/2, 5/12)
+  // MUST run before replacing remaining "/" operators with "bo‘luv".
+  out = out.replace(
+    /(?<![\d/])(?<!\d[.,])(\d+)\/(\d+)(?![\d/])(?![.,]\d)/g,
+    (match, numStr: string, denomStr: string) => {
+      const num = Number(numStr);
+      const denom = Number(denomStr);
+      if (
+        Number.isInteger(num) &&
+        Number.isInteger(denom) &&
+        denom >= 2 &&
+        denom <= 1_000_000 &&
+        num >= 0 &&
+        num <= 1_000_000
+      ) {
+        return `${integerToUzbekWords(denom)}dan ${integerToUzbekWords(num)}`;
+      }
+      return match;
+    },
+  );
+
   // Math comparison & operation symbols
   out = out
     .replace(/≠/g, ' teng emas ')
@@ -329,10 +388,6 @@ function normalizeMathAndUnits(text: string): string {
     .replace(new RegExp(`(${UNIT_PATTERN})\\s*:\\s*(?=\\d)`, 'gi'), '$1 bo‘luv ')
     .replace(/=/g, ' teng ')
     .replace(/\+/g, ' qo‘shuv ')
-    .replace(/−/g, ' ayiruv ')
-    .replace(new RegExp(`(${UNIT_PATTERN})\\s*-\\s*(?=\\d)`, 'gi'), '$1 ayiruv ')
-    .replace(/(\d)\s+[–—]\s+(?=\d)/g, '$1 ayiruv ')
-    .replace(/(\d+)\s*[–—]\s*(\d+)/g, '$1 dan $2 gacha')
     .replace(new RegExp(`(${UNIT_PATTERN})\\s*<\\s*(?=\\d)`, 'gi'), '$1 kichik ')
     .replace(new RegExp(`(${UNIT_PATTERN})\\s*>\\s*(?=\\d)`, 'gi'), '$1 katta ');
 
@@ -348,11 +403,31 @@ function normalizeMathAndUnits(text: string): string {
   return out;
 }
 
-export function normalizeUzbekTextForTts(raw: string, maxLen = 850): string {
+export interface UzbekTtsNormalizeOptions {
+  subject?: string;
+  lang?: 'uz' | 'en';
+}
+
+function isEnglishTtsContext(options?: UzbekTtsNormalizeOptions): boolean {
+  if (!options) return false;
+  if (options.lang === 'en') return true;
+  const subj = (options.subject || '').trim().toLowerCase();
+  return subj === 'ingliz_tili' || subj === 'english';
+}
+
+export function normalizeUzbekTextForTts(
+  raw: string,
+  maxLen = 850,
+  options?: UzbekTtsNormalizeOptions,
+): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = normalizeUzbekApostrophes(
-    normalizeMathAndUnits(stripMarkdownAndNoise(raw)),
-  )
+  const stripped = stripMarkdownAndNoise(raw);
+  const transformed = isEnglishTtsContext(options)
+    ? stripped
+        .replace(/\.{3,}|…/g, ', ')
+        .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, ' ')
+    : normalizeUzbekApostrophes(normalizeMathAndUnits(stripped));
+  const cleaned = transformed
     .replace(/([.!?])\s*\./g, '$1')
     .replace(/,\s*,+/g, ',')
     .replace(/\s+([.,!?;:])/g, '$1')

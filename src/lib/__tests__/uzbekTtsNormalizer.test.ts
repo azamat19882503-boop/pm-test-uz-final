@@ -12,10 +12,15 @@ describe('uzbekTtsNormalizer', () => {
     assert.equal(numberToUzbekWords(9), 'to‘qqiz');
     assert.equal(numberToUzbekWords(14), 'o‘n to‘rt');
     assert.equal(numberToUzbekWords(46), 'qirq olti');
-    assert.equal(numberToUzbekWords(100), 'yuz');
+    assert.equal(numberToUzbekWords(100), 'bir yuz');
+    assert.equal(numberToUzbekWords(105), 'bir yuz besh');
+    assert.equal(numberToUzbekWords(125), 'bir yuz yigirma besh');
+    assert.equal(numberToUzbekWords(199), 'bir yuz to‘qson to‘qqiz');
     assert.equal(numberToUzbekWords(205), 'ikki yuz besh');
-    assert.equal(numberToUzbekWords(1000), 'ming');
-    assert.equal(numberToUzbekWords(1450), 'ming to‘rt yuz ellik');
+    assert.equal(numberToUzbekWords(1000), 'bir ming');
+    assert.equal(numberToUzbekWords(1125), 'bir ming bir yuz yigirma besh');
+    assert.equal(numberToUzbekWords(1450), 'bir ming to‘rt yuz ellik');
+    assert.equal(numberToUzbekWords(1999), 'bir ming to‘qqiz yuz to‘qson to‘qqiz');
     assert.equal(numberToUzbekWords(12500), 'o‘n ikki ming besh yuz');
     assert.equal(
       numberToUzbekWords(999999),
@@ -28,7 +33,7 @@ describe('uzbekTtsNormalizer', () => {
   });
 
   it('converts percentages into natural Uzbek spoken words', () => {
-    assert.equal(normalizeUzbekTextForTts('Javob 100% aniq!'), 'Javob yuz foiz aniq!');
+    assert.equal(normalizeUzbekTextForTts('Javob 100% aniq!'), 'Javob bir yuz foiz aniq!');
     assert.equal(
       normalizeUzbekTextForTts('50% chegirma va 17% qism'),
       'ellik foiz chegirma va o‘n yetti foiz qism',
@@ -85,11 +90,55 @@ describe('uzbekTtsNormalizer', () => {
     );
     assert.equal(
       normalizeUzbekTextForTts('100% -> 50%'),
-      'yuz foiz, demak, ellik foiz',
+      'bir yuz foiz, demak, ellik foiz',
     );
     assert.equal(
       normalizeUzbekTextForTts('3-4-sinf va 4-sinf'),
       'uch va to‘rtinchi sinf va to‘rtinchi sinf',
+    );
+  });
+
+  it('keeps digits unchanged for English (ingliz_tili) TTS subject', () => {
+    assert.equal(
+      normalizeUzbekTextForTts('Choose 125 apples and 1/2 liter.', 850, {
+        subject: 'ingliz_tili',
+      }),
+      'Choose 125 apples and 1/2 liter.',
+    );
+    assert.equal(
+      normalizeUzbekTextForTts('He read 1000 pages in 2026.', 850, { lang: 'en' }),
+      'He read 1000 pages in 2026.',
+    );
+    assert.equal(
+      normalizeUzbekTextForTts('125 + 1000 = 1125', 850, { subject: 'matematika' }),
+      'bir yuz yigirma besh qo‘shuv bir ming teng bir ming bir yuz yigirma besh',
+    );
+  });
+
+  it('reads common fractions as "[maxraj]dan [surat]" and general ordinals like 1-quvur correctly', () => {
+    assert.equal(normalizeUzbekTextForTts('1/2'), 'ikkidan bir');
+    assert.equal(normalizeUzbekTextForTts('1/3'), 'uchdan bir');
+    assert.equal(normalizeUzbekTextForTts('1/6'), 'oltidan bir');
+    assert.equal(normalizeUzbekTextForTts('2/6'), 'oltidan ikki');
+    assert.equal(normalizeUzbekTextForTts('3/6'), 'oltidan uch');
+    assert.equal(normalizeUzbekTextForTts('3/4'), 'to‘rtdan uch');
+    assert.equal(normalizeUzbekTextForTts('5/12'), 'o‘n ikkidan besh');
+    assert.equal(normalizeUzbekTextForTts('3/10'), 'o‘ndan uch');
+    assert.equal(
+      normalizeUzbekTextForTts('1-quvur 1/3, 2-quvur 1/6 qismini to‘ldiradi: 1/3 + 1/6 = 2/6 + 1/6 = 3/6 = 1/2.'),
+      'birinchi quvur uchdan bir, ikkinchi quvur oltidan bir qismini to‘ldiradi: uchdan bir qo‘shuv oltidan bir teng oltidan ikki qo‘shuv oltidan bir teng oltidan uch teng ikkidan bir.',
+    );
+    assert.equal(
+      normalizeUzbekTextForTts('3/6 - 1/6 = 2/6'),
+      'oltidan uch ayiruv oltidan bir teng oltidan ikki',
+    );
+    assert.equal(
+      normalizeUzbekTextForTts('1/2 l suv'),
+      'ikkidan bir litr suv',
+    );
+    assert.equal(
+      normalizeUzbekTextForTts('5-ga emas, 2-quvur va 3-bo‘lim'),
+      'besh-ga emas, ikkinchi quvur va uchinchi bo‘lim',
     );
   });
 
