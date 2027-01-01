@@ -135,8 +135,25 @@ export interface BotDisplayConfig {
   dailyQuizTime: string;
 }
 
+export interface RemoteStateDiagnosticItem {
+  backend: 'none' | 'remote-kv' | 'cloud-sql';
+  lastReadAt?: number;
+  lastReadOk?: boolean;
+  lastReadStatus?: number;
+  lastReadError?: string;
+  lastReadBytes?: number;
+  lastReadFound?: boolean;
+  lastWriteAt?: number;
+  lastWriteOk?: boolean;
+  lastWriteStatus?: number;
+  lastWriteError?: string;
+  lastWriteBytes?: number;
+}
+
 export interface AdminOverviewResponse {
   range: TrafficRange;
+  storageMode?: string;
+  remoteStateDiag?: RemoteStateDiagnosticItem;
   traffic: TrafficSummary;
   visitors: VisitorItem[];
   examAttempts: ExamAttemptItem[];

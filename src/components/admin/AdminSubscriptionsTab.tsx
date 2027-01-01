@@ -24,6 +24,7 @@ import { PLATFORM_CONFIG } from '../../lib/platformConfig.ts';
 import type {
   BotDisplayConfig,
   PendingApprovalItem,
+  RemoteStateDiagnosticItem,
   SubPlan,
   SubStatus,
   TelegramSubscriberItem,
@@ -44,6 +45,8 @@ import { ReceiptThumbnail } from './subscriptions/ReceiptThumbnail.tsx';
 interface AdminSubscriptionsTabProps {
   subscribers: TelegramSubscriberItem[];
   pendingApprovals?: PendingApprovalItem[];
+  storageMode?: string;
+  remoteStateDiag?: RemoteStateDiagnosticItem;
   botStatus: {
     botConfigured: boolean;
     subBotConfigured: boolean;
@@ -111,6 +114,8 @@ function approvalMatchesSubscriber(
 export function AdminSubscriptionsTab({
   subscribers,
   pendingApprovals = [],
+  storageMode: overviewStorageMode,
+  remoteStateDiag: overviewRemoteDiag,
   botStatus,
   loading,
   overviewError = '',
@@ -143,6 +148,9 @@ export function AdminSubscriptionsTab({
   }>({ databaseId: activeFirestoreDatabaseId });
   const [webhookInfo, setWebhookInfo] = useState<{
     storageMode: string;
+    remoteStateDiag?: RemoteStateDiagnosticItem;
+    subscribersCount?: number;
+    pendingApprovalsCount?: number;
     firebaseProjectId?: string;
     firebaseDatabaseId?: string;
     adminCredentialsConfigured?: boolean;
@@ -207,6 +215,9 @@ export function AdminSubscriptionsTab({
       const data = (await res.json().catch(() => null)) as {
         error?: string;
         storageMode?: string;
+        remoteStateDiag?: RemoteStateDiagnosticItem;
+        subscribersCount?: number;
+        pendingApprovalsCount?: number;
         firebaseProjectId?: string;
         firebaseDatabaseId?: string;
         adminCredentialsConfigured?: boolean;
@@ -241,6 +252,9 @@ export function AdminSubscriptionsTab({
       } else {
         setWebhookInfo({
           storageMode: data.storageMode || 'unknown',
+          remoteStateDiag: data.remoteStateDiag,
+          subscribersCount: data.subscribersCount,
+          pendingApprovalsCount: data.pendingApprovalsCount,
           firebaseProjectId: data.firebaseProjectId || '',
           firebaseDatabaseId: data.firebaseDatabaseId || '',
           adminCredentialsConfigured: Boolean(data.adminCredentialsConfigured),
@@ -866,6 +880,27 @@ export function AdminSubscriptionsTab({
     }
   };
 
+  const activeStorageMode = webhookInfo?.storageMode || overviewStorageMode || '';
+  const usesServerStore = activeStorageMode === 'remote-kv' || activeStorageMode === 'cloud-sql';
+  const effectiveRemoteDiag = webhookInfo?.remoteStateDiag || overviewRemoteDiag;
+  const hasRemoteReadError = Boolean(usesServerStore && effectiveRemoteDiag?.lastReadOk === false);
+  const hasRemoteWriteError = Boolean(usesServerStore && effectiveRemoteDiag?.lastWriteOk === false);
+  const showMissingAdminCredsWarning = Boolean(
+    !usesServerStore && webhookInfo?.adminCredentialsConfigured === false,
+  );
+  const showFirestoreErrorBanner = Boolean(
+    !usesServerStore && receiptsDebug.error && receiptsDebug.errorCode !== 'auth/unauthenticated',
+  );
+  const showLastFirestoreWriteError = Boolean(
+    !usesServerStore &&
+      webhookInfo?.lastReceiptWrite &&
+      !webhookInfo.lastReceiptWrite.ok &&
+      !webhookInfo.lastReceiptWrite.skipped,
+  );
+  const hasCriticalBannerError = Boolean(
+    overviewError || hasRemoteReadError || hasRemoteWriteError || showLastFirestoreWriteError,
+  );
+
   return (
     <div className="space-y-4">
       {notice && (
@@ -881,38 +916,22 @@ export function AdminSubscriptionsTab({
         </div>
       )}
 
-      {(overviewError ||
-        (receiptsDebug.error && receiptsDebug.errorCode !== 'auth/unauthenticated') ||
-        webhookInfo?.adminCredentialsConfigured === false ||
-        (webhookInfo?.lastReceiptWrite &&
-          !webhookInfo.lastReceiptWrite.ok &&
-          !webhookInfo.lastReceiptWrite.skipped)) && (
+      {(hasCriticalBannerError || showFirestoreErrorBanner || showMissingAdminCredsWarning) && (
         <div
           className={`rounded-xl border px-4 py-3 text-[12.5px] flex items-start gap-2.5 ${
-            overviewError ||
-            (webhookInfo?.lastReceiptWrite &&
-              !webhookInfo.lastReceiptWrite.ok &&
-              !webhookInfo.lastReceiptWrite.skipped)
+            hasCriticalBannerError
               ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
               : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
           }`}
         >
           <AlertTriangle
             className={`h-4 w-4 shrink-0 mt-0.5 ${
-              overviewError ||
-              (webhookInfo?.lastReceiptWrite &&
-                !webhookInfo.lastReceiptWrite.ok &&
-                !webhookInfo.lastReceiptWrite.skipped)
-                ? 'text-[#DC2626]'
-                : 'text-[#D97706]'
+              hasCriticalBannerError ? 'text-[#DC2626]' : 'text-[#D97706]'
             }`}
           />
           <div className="space-y-1 min-w-0">
             <div className="font-bold">
-              {overviewError ||
-              (webhookInfo?.lastReceiptWrite &&
-                !webhookInfo.lastReceiptWrite.ok &&
-                !webhookInfo.lastReceiptWrite.skipped)
+              {hasCriticalBannerError
                 ? 'Cheklarni yuklash yoki saqlashda diagnostika xatosi'
                 : 'To‘lov cheklari (paymentReceipts) sozlamasi diqqat talab qiladi'}
             </div>
@@ -921,7 +940,21 @@ export function AdminSubscriptionsTab({
                 <strong>Server (/api/admin/overview):</strong> {overviewError}
               </div>
             )}
-            {receiptsDebug.error && receiptsDebug.errorCode !== 'auth/unauthenticated' && (
+            {hasRemoteReadError && effectiveRemoteDiag && (
+              <div className="break-words">
+                <strong>Server baza o‘qish xatosi ({activeStorageMode}):</strong>{' '}
+                {effectiveRemoteDiag.lastReadStatus ? `[HTTP ${effectiveRemoteDiag.lastReadStatus}] ` : ''}
+                {effectiveRemoteDiag.lastReadError || 'Noma’lum xato'}
+              </div>
+            )}
+            {hasRemoteWriteError && effectiveRemoteDiag && (
+              <div className="break-words">
+                <strong>Server baza yozish xatosi ({activeStorageMode}):</strong>{' '}
+                {effectiveRemoteDiag.lastWriteStatus ? `[HTTP ${effectiveRemoteDiag.lastWriteStatus}] ` : ''}
+                {effectiveRemoteDiag.lastWriteError || 'Noma’lum xato'}
+              </div>
+            )}
+            {showFirestoreErrorBanner && (
               <div className="break-words">
                 <strong>Firestore (paymentReceipts · DB: {receiptsDebug.databaseId}):</strong>{' '}
                 {receiptsDebug.errorCode === 'permission-denied'
@@ -929,22 +962,20 @@ export function AdminSubscriptionsTab({
                   : `${receiptsDebug.errorCode ? `[${receiptsDebug.errorCode}] ` : ''}${receiptsDebug.error}`}
               </div>
             )}
-            {webhookInfo?.adminCredentialsConfigured === false && (
+            {showMissingAdminCredsWarning && (
               <div className="break-words">
                 <strong>Bot webhook → Firestore:</strong> Vercel Environment Variables bo‘limida{' '}
                 <code className="font-mono text-[11.5px]">FIREBASE_SERVICE_ACCOUNT_JSON</code>{' '}
                 sozlanmagan. Shuning uchun @PM_Test_obuna_bot orqali yuborilgan cheklar Firestore bazasiga yozilmaydi.
               </div>
             )}
-            {webhookInfo?.lastReceiptWrite &&
-              !webhookInfo.lastReceiptWrite.ok &&
-              !webhookInfo.lastReceiptWrite.skipped && (
-                <div className="break-words">
-                  <strong>Oxirgi webhook yozish xatosi ({webhookInfo.lastReceiptWrite.docId}):</strong>{' '}
-                  {webhookInfo.lastReceiptWrite.code ? `[${webhookInfo.lastReceiptWrite.code}] ` : ''}
-                  {webhookInfo.lastReceiptWrite.error || 'Noma’lum xato'}
-                </div>
-              )}
+            {showLastFirestoreWriteError && webhookInfo?.lastReceiptWrite && (
+              <div className="break-words">
+                <strong>Oxirgi webhook yozish xatosi ({webhookInfo.lastReceiptWrite.docId}):</strong>{' '}
+                {webhookInfo.lastReceiptWrite.code ? `[${webhookInfo.lastReceiptWrite.code}] ` : ''}
+                {webhookInfo.lastReceiptWrite.error || 'Noma’lum xato'}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1070,7 +1101,9 @@ export function AdminSubscriptionsTab({
               To‘lov cheklari va obunachilar ({stats.total})
             </h3>
             <p className="text-[12px] text-[#64748B]">
-              Firestore (paymentReceipts) va Telegram botidan kelgan barcha cheklar shu yerda — tasdiqlash yoki rad etish 1 tugma bilan bajariladi.
+              {usesServerStore
+                ? `Server bazasi (${activeStorageMode === 'remote-kv' ? 'Upstash Redis' : 'Cloud SQL'}) va Telegram botidan kelgan barcha cheklar shu yerda — tasdiqlash yoki rad etish 1 tugma bilan bajariladi.`
+                : 'Firestore (paymentReceipts) va Telegram botidan kelgan barcha cheklar shu yerda — tasdiqlash yoki rad etish 1 tugma bilan bajariladi.'}
             </p>
           </div>
 
@@ -1371,16 +1404,41 @@ export function AdminSubscriptionsTab({
                     {webhookInfo.storageMode}
                   </span>
                   {webhookInfo.storageMode === 'tmp-ephemeral' && ' (diqqat: serverless /tmp ma’lumotlarni saqlamaydi — Cloud SQL yoki Upstash Redis ulang)'}
+                  {typeof webhookInfo.subscribersCount === 'number' && (
+                    <span className="ml-2 text-[#475569]">
+                      · Obunachilar / So‘rovlar: {webhookInfo.subscribersCount} / {webhookInfo.pendingApprovalsCount ?? 0}
+                    </span>
+                  )}
                 </div>
+                {usesServerStore && effectiveRemoteDiag && (
+                  <div>
+                    <strong>Remote baza holati:</strong>{' '}
+                    <span className={effectiveRemoteDiag.lastReadOk === false || effectiveRemoteDiag.lastWriteOk === false ? 'text-[#B91C1C] font-bold' : 'text-[#15803D] font-semibold'}>
+                      {effectiveRemoteDiag.lastReadOk === false
+                        ? `O‘qish xatosi (${effectiveRemoteDiag.lastReadError || effectiveRemoteDiag.lastReadStatus})`
+                        : effectiveRemoteDiag.lastWriteOk === false
+                          ? `Yozish xatosi (${effectiveRemoteDiag.lastWriteError || effectiveRemoteDiag.lastWriteStatus})`
+                          : effectiveRemoteDiag.lastReadFound === false
+                            ? 'Ulangan (hali chek yuborilmagan)'
+                            : 'Ulangan va faol'}
+                    </span>
+                  </div>
+                )}
                 <div>
                   <strong>Firestore DB (server / mijoz):</strong>{' '}
                   <span className="font-mono text-[11.5px]">
                     {webhookInfo.firebaseDatabaseId || '(noma’lum)'} / {receiptsDebug.databaseId}
                   </span>
-                  {webhookInfo.adminCredentialsConfigured === false && (
-                    <span className="ml-2 text-[#B45309] font-semibold">
-                      · FIREBASE_SERVICE_ACCOUNT_JSON sozlanmagan
+                  {usesServerStore ? (
+                    <span className="ml-2 text-[#15803D] font-semibold">
+                      · {webhookInfo.storageMode === 'remote-kv' ? 'Upstash Redis (remote-kv)' : 'Cloud SQL'} faol
                     </span>
+                  ) : (
+                    webhookInfo.adminCredentialsConfigured === false && (
+                      <span className="ml-2 text-[#B45309] font-semibold">
+                        · FIREBASE_SERVICE_ACCOUNT_JSON sozlanmagan
+                      </span>
+                    )
                   )}
                 </div>
                 <div>
@@ -1408,7 +1466,7 @@ export function AdminSubscriptionsTab({
                     )}
                   </div>
                 )}
-                {webhookInfo.lastReceiptWrite && (
+                {webhookInfo.lastReceiptWrite && (!usesServerStore || !webhookInfo.lastReceiptWrite.skipped) && (
                   <div>
                     <strong>Oxirgi chek yozish holati:</strong>{' '}
                     <span

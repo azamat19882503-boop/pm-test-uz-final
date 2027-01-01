@@ -12,7 +12,22 @@ export type AdminStateStorageMode = 'cloud-sql' | 'remote-kv' | 'durable-file' |
 export const LEGACY_TMP_STATE_FILE = '/tmp/pm_mentis_admin_state.json';
 const REMOTE_STATE_KEY_DEFAULT = 'pm_mentis:admin_state:v1';
 const REMOTE_HYDRATE_TTL_MS = 2_000;
-const REMOTE_TIMEOUT_MS = 5_000;
+const REMOTE_TIMEOUT_MS = 8_000;
+
+export interface RemoteStateDiagnostic {
+  backend: 'none' | 'remote-kv' | 'cloud-sql';
+  lastReadAt?: number;
+  lastReadOk?: boolean;
+  lastReadStatus?: number;
+  lastReadError?: string;
+  lastReadBytes?: number;
+  lastReadFound?: boolean;
+  lastWriteAt?: number;
+  lastWriteOk?: boolean;
+  lastWriteStatus?: number;
+  lastWriteError?: string;
+  lastWriteBytes?: number;
+}
 
 interface RemoteKvConfig {
   url: string;
@@ -164,11 +179,29 @@ let remoteHydrateInFlight: Promise<string | null> | null = null;
 let remoteWriteChain: Promise<void> = Promise.resolve();
 let pendingRemoteWrites = 0;
 let sqlSeedChecked = false;
+let lastRemoteDiag: RemoteStateDiagnostic = { backend: 'none' };
+
+export function getRemoteStateDiagnostic(): RemoteStateDiagnostic {
+  const backend: RemoteStateDiagnostic['backend'] = isCloudSqlConfigured()
+    ? 'cloud-sql'
+    : resolveRemoteKvConfig()
+      ? 'remote-kv'
+      : 'none';
+  return {
+    ...lastRemoteDiag,
+    backend,
+  };
+}
+
+function safeRemoteErrorText(raw: unknown): string {
+  const text = raw instanceof Error ? raw.message : typeof raw === 'string' ? raw : '';
+  return text.replace(/https?:\/\/\S+/g, '[url]').replace(/\s+/g, ' ').trim().slice(0, 180);
+}
 
 async function callRemoteKvCommand(
   cfg: RemoteKvConfig,
   command: string[],
-): Promise<{ ok: boolean; result?: unknown }> {
+): Promise<{ ok: boolean; status: number; error?: string; result?: unknown }> {
   const res = await fetch(cfg.url, {
     method: 'POST',
     headers: {
@@ -178,14 +211,16 @@ async function callRemoteKvCommand(
     body: JSON.stringify(command),
     signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
   });
-  if (!res.ok) {
-    return { ok: false };
-  }
   const body = (await res.json().catch(() => null)) as { result?: unknown; error?: string } | null;
-  if (!body || body.error) {
-    return { ok: false };
+  if (!res.ok) {
+    const errText = safeRemoteErrorText(body?.error || `HTTP ${res.status}`);
+    return { ok: false, status: res.status, error: errText };
   }
-  return { ok: true, result: body.result };
+  if (!body || body.error) {
+    const errText = safeRemoteErrorText(body?.error || 'Bo‘sh yoki noto‘g‘ri Upstash javobi');
+    return { ok: false, status: res.status, error: errText };
+  }
+  return { ok: true, status: res.status, result: body.result };
 }
 
 export async function fetchRemoteStateRaw(force = false): Promise<{
@@ -211,6 +246,16 @@ export async function fetchRemoteStateRaw(force = false): Promise<{
       if (useSql) {
         const result = await readAdminSnapshotFromSql();
         lastRemoteHydrateAt = Date.now();
+        lastRemoteDiag = {
+          ...lastRemoteDiag,
+          backend: 'cloud-sql',
+          lastReadAt: lastRemoteHydrateAt,
+          lastReadOk: true,
+          lastReadStatus: 200,
+          lastReadError: undefined,
+          lastReadFound: Boolean(result.found && result.raw),
+          lastReadBytes: result.raw ? result.raw.length : 0,
+        };
         if (result.found && result.raw) {
           sqlSeedChecked = true;
           return result.raw;
@@ -230,13 +275,52 @@ export async function fetchRemoteStateRaw(force = false): Promise<{
       if (kvCfg) {
         const resp = await callRemoteKvCommand(kvCfg, ['GET', kvCfg.key]);
         lastRemoteHydrateAt = Date.now();
-        if (resp.ok && typeof resp.result === 'string' && resp.result.length > 1) {
-          return resp.result;
+        if (!resp.ok) {
+          lastRemoteDiag = {
+            ...lastRemoteDiag,
+            backend: 'remote-kv',
+            lastReadAt: lastRemoteHydrateAt,
+            lastReadOk: false,
+            lastReadStatus: resp.status,
+            lastReadError: resp.error || `HTTP ${resp.status}`,
+          };
+          console.error('[stateStore] Remote KV GET failed:', {
+            status: resp.status,
+            error: resp.error,
+          });
+          return null;
         }
+        const rawStr =
+          typeof resp.result === 'string'
+            ? resp.result
+            : resp.result && typeof resp.result === 'object'
+              ? JSON.stringify(resp.result)
+              : null;
+        const found = Boolean(rawStr && rawStr.length > 1);
+        lastRemoteDiag = {
+          ...lastRemoteDiag,
+          backend: 'remote-kv',
+          lastReadAt: lastRemoteHydrateAt,
+          lastReadOk: true,
+          lastReadStatus: resp.status,
+          lastReadError: undefined,
+          lastReadFound: found,
+          lastReadBytes: rawStr ? rawStr.length : 0,
+        };
+        return found ? rawStr : null;
       }
       return null;
     } catch (err) {
-      console.warn('Could not read admin state from remote database:', err);
+      const errText = safeRemoteErrorText(err) || 'Tarmoq xatosi';
+      lastRemoteDiag = {
+        ...lastRemoteDiag,
+        backend: useSql ? 'cloud-sql' : 'remote-kv',
+        lastReadAt: Date.now(),
+        lastReadOk: false,
+        lastReadStatus: 0,
+        lastReadError: errText,
+      };
+      console.error('[stateStore] Could not read admin state from remote database:', errText);
       return null;
     } finally {
       remoteHydrateInFlight = null;
@@ -252,6 +336,7 @@ export function queueRemoteStatePersist(serializedJson: string): void {
   const kvCfg = useSql ? null : resolveRemoteKvConfig();
   if (!useSql && !kvCfg) return;
 
+  const payloadBytes = Buffer.byteLength(serializedJson, 'utf8');
   pendingRemoteWrites += 1;
   remoteWriteChain = remoteWriteChain
     .then(async () => {
@@ -259,18 +344,63 @@ export function queueRemoteStatePersist(serializedJson: string): void {
         if (useSql) {
           await writeAdminSnapshotToSql(serializedJson);
           lastRemoteHydrateAt = Date.now();
+          lastRemoteDiag = {
+            ...lastRemoteDiag,
+            backend: 'cloud-sql',
+            lastWriteAt: lastRemoteHydrateAt,
+            lastWriteOk: true,
+            lastWriteStatus: 200,
+            lastWriteError: undefined,
+            lastWriteBytes: payloadBytes,
+          };
           return;
         }
         if (kvCfg) {
           const resp = await callRemoteKvCommand(kvCfg, ['SET', kvCfg.key, serializedJson]);
+          const now = Date.now();
           if (!resp.ok) {
-            console.warn('Remote KV SET returned non-OK response for admin state.');
+            lastRemoteDiag = {
+              ...lastRemoteDiag,
+              backend: 'remote-kv',
+              lastWriteAt: now,
+              lastWriteOk: false,
+              lastWriteStatus: resp.status,
+              lastWriteError: resp.error || `HTTP ${resp.status}`,
+              lastWriteBytes: payloadBytes,
+            };
+            console.error('[stateStore] Remote KV SET failed:', {
+              status: resp.status,
+              error: resp.error,
+              payloadBytes,
+            });
           } else {
-            lastRemoteHydrateAt = Date.now();
+            lastRemoteHydrateAt = now;
+            lastRemoteDiag = {
+              ...lastRemoteDiag,
+              backend: 'remote-kv',
+              lastWriteAt: now,
+              lastWriteOk: true,
+              lastWriteStatus: resp.status,
+              lastWriteError: undefined,
+              lastWriteBytes: payloadBytes,
+            };
           }
         }
       } catch (err) {
-        console.warn('Could not persist admin state to remote database:', err);
+        const errText = safeRemoteErrorText(err) || 'Tarmoq xatosi';
+        lastRemoteDiag = {
+          ...lastRemoteDiag,
+          backend: useSql ? 'cloud-sql' : 'remote-kv',
+          lastWriteAt: Date.now(),
+          lastWriteOk: false,
+          lastWriteStatus: 0,
+          lastWriteError: errText,
+          lastWriteBytes: payloadBytes,
+        };
+        console.error('[stateStore] Could not persist admin state to remote database:', {
+          error: errText,
+          payloadBytes,
+        });
       } finally {
         pendingRemoteWrites = Math.max(0, pendingRemoteWrites - 1);
       }

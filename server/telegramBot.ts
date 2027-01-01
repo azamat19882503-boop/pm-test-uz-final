@@ -1,5 +1,11 @@
 import type { Express, Request, Response } from 'express';
-import { resolvePublicOrigin } from './shared.js';
+import {
+  awaitPendingStateWrites,
+  flushPersistAdminState,
+  hasRemoteStateBackend,
+  hydrateAdminStateFromRemote,
+  resolvePublicOrigin,
+} from './shared.js';
 import {
   registerTelegramAuthRoutes,
   verifyTelegramWebhookSecret,
@@ -43,12 +49,19 @@ export function registerTelegramWebhookRoutes(app: Express): void {
       return res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
     }
     try {
+      if (hasRemoteStateBackend()) {
+        await hydrateAdminStateFromRemote(true);
+      }
       await handleTelegramSubWebhookUpdate(req.body, {
         webAppUrl: resolvePublicOrigin(req),
       });
+      flushPersistAdminState();
+      await awaitPendingStateWrites();
       return res.json({ ok: true });
     } catch (err) {
       console.error('Telegram webhook processing error:', err);
+      flushPersistAdminState();
+      await awaitPendingStateWrites().catch(() => undefined);
       return res.status(500).json({ ok: false, error: 'Webhook processing error.' });
     }
   };

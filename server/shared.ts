@@ -14,16 +14,21 @@ import {
   createStateMiddleware,
   fetchRemoteStateRaw,
   getAdminStateStorageMode,
+  getRemoteStateDiagnostic,
   hasRemoteStateBackend,
   migrateLegacyTmpStateIfNeeded,
   queueRemoteStatePersist,
   writeStateFileAtomically,
+  type RemoteStateDiagnostic,
 } from './stateStore.js';
 
 export {
   ADMIN_STATE_FILE,
   awaitPendingStateWrites,
   getAdminStateStorageMode,
+  getRemoteStateDiagnostic,
+  hasRemoteStateBackend,
+  type RemoteStateDiagnostic,
 };
 
 export type SubPlan = '1d' | '30d' | '90d' | '180d' | '365d' | 'unlimited';
@@ -97,6 +102,7 @@ export interface TelegramSubscriberRecord {
   deviceLabel: string;
   receiptNote: string;
   receiptFileId?: string;
+  receiptUrl?: string;
   receiptImageDataUrl?: string;
   source?: 'telegram' | 'web';
   contact?: string;
@@ -124,6 +130,7 @@ export interface PendingApprovalRecord {
   isPremium: boolean;
   subscriptionEndDate: number | null;
   receiptFileId?: string;
+  receiptUrl?: string;
   receiptNote?: string;
   approvedAt?: number | null;
   approvedBy?: string;
@@ -449,7 +456,7 @@ export async function hydrateAdminStateFromRemote(force = false): Promise<void> 
     try {
       cachedStateMtimeMs = writeStateFileAtomically(JSON.stringify(cachedAdminState));
     } catch {
-      cachedStateMtimeMs = Date.now();
+      cachedStateMtimeMs = Date.now() + 60_000;
     }
   } catch (err) {
     console.warn('Could not parse remote admin operational state:', err);
@@ -726,16 +733,38 @@ export function computeOverview(state: AdminOperationalState, range: 'today' | '
       history: v.history.slice(-60).reverse(),
     }));
 
-  const subscribers = Object.values(state.subscribers).sort((a, b) => b.updatedAt - a.updatedAt);
-  const pendingApprovals = Object.values(state.pendingApprovals).sort((a, b) => {
-    const aPend = a.status === 'pending' ? 1 : 0;
-    const bPend = b.status === 'pending' ? 1 : 0;
-    if (aPend !== bPend) return bPend - aPend;
-    return b.updatedAt - a.updatedAt;
-  });
+  const resolveReceiptUrl = (existingUrl?: string, fileId?: string): string | undefined => {
+    const trimmedUrl = typeof existingUrl === 'string' ? existingUrl.trim() : '';
+    if (trimmedUrl) return trimmedUrl;
+    const trimmedId = typeof fileId === 'string' ? fileId.trim() : '';
+    if (/^[A-Za-z0-9_-]{10,200}$/.test(trimmedId)) {
+      return `/api/telegram/file?file_id=${encodeURIComponent(trimmedId)}`;
+    }
+    return undefined;
+  };
+
+  const subscribers = Object.values(state.subscribers)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((sub) => {
+      const receiptUrl = resolveReceiptUrl(sub.receiptUrl, sub.receiptFileId);
+      return receiptUrl ? { ...sub, receiptUrl } : sub;
+    });
+  const pendingApprovals = Object.values(state.pendingApprovals)
+    .sort((a, b) => {
+      const aPend = a.status === 'pending' ? 1 : 0;
+      const bPend = b.status === 'pending' ? 1 : 0;
+      if (aPend !== bPend) return bPend - aPend;
+      return b.updatedAt - a.updatedAt;
+    })
+    .map((appr) => {
+      const receiptUrl = resolveReceiptUrl(appr.receiptUrl, appr.receiptFileId);
+      return receiptUrl ? { ...appr, receiptUrl } : appr;
+    });
 
   return {
     range,
+    storageMode: getAdminStateStorageMode(),
+    remoteStateDiag: getRemoteStateDiagnostic(),
     traffic: {
       totalViews: state.trafficEvents.length,
       rangeViews: filteredEvents.length,

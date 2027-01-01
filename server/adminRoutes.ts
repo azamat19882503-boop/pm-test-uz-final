@@ -1,15 +1,19 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import {
+  awaitPendingStateWrites,
   callTelegramApi,
   computeOverview,
   computePromoDiscount,
   createRateLimiter,
+  flushPersistAdminState,
   generateAccessCode,
   generateWebReferenceId,
   getAdminIdList,
   getPaymentCardHolder,
   getPaymentCardNumber,
+  hasRemoteStateBackend,
+  hydrateAdminStateFromRemote,
   isGeneratedWebReferenceId,
   isSystemCurrentlyClosed,
   isValidReceiptDataUrl,
@@ -193,11 +197,14 @@ export function registerAdminRoutes(app: Express): void {
   });
 
   // Admin overview snapshot (traffic, activity, exam attempts, drafts, subscribers, bot status)
-  app.get('/api/admin/overview', requireAdminAuth, (req: Request, res: Response) => {
+  app.get('/api/admin/overview', requireAdminAuth, async (req: Request, res: Response) => {
     try {
       const rawRange = String(req.query.range || 'all');
       const range: 'today' | '7d' | 'all' =
         rawRange === 'today' || rawRange === '7d' ? rawRange : 'all';
+      if (hasRemoteStateBackend()) {
+        await hydrateAdminStateFromRemote(true);
+      }
       const state = loadAdminState();
       return res.json(computeOverview(state, range));
     } catch (err) {
@@ -437,6 +444,9 @@ export function registerAdminRoutes(app: Express): void {
       note: effectiveNote,
       receiptImageDataUrl,
     });
+
+    flushPersistAdminState();
+    await awaitPendingStateWrites();
 
     return res.json({
       ok: true,

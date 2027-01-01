@@ -1,9 +1,12 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import {
+  awaitPendingStateWrites,
   callTelegramApi,
   flushPersistAdminState,
   getAdminIdList,
+  hasRemoteStateBackend,
+  hydrateAdminStateFromRemote,
   loadAdminState,
   PLAN_PRICES,
   resolvePublicOrigin,
@@ -240,8 +243,9 @@ export async function handleTelegramSubWebhookUpdate(
       await handleReceiptPhotoMessage(msg, subToken, state);
     }
   } finally {
-    // Flush synchronously so serverless functions (Vercel) persist changes before freezing
+    // Flush and await so serverless functions (Vercel) persist changes to remote-kv before freezing
     flushPersistAdminState();
+    await awaitPendingStateWrites().catch(() => undefined);
   }
 }
 
@@ -250,7 +254,15 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
     return res.status(401).json({ ok: false, error: 'Invalid webhook secret.' });
   }
   const adminToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (hasRemoteStateBackend()) {
+    await hydrateAdminStateFromRemote(true);
+  }
   const state = loadAdminState();
+  const finishOk = async () => {
+    flushPersistAdminState();
+    await awaitPendingStateWrites().catch(() => undefined);
+    return res.json({ ok: true });
+  };
   try {
     const cb = req.body?.callback_query;
     if (cb && cb.from?.id && cb.data) {
@@ -263,10 +275,10 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
       if (!approvalHandled) {
         await handleUserTariffCallbackQuery(cb, adminToken, state);
       }
-      return res.json({ ok: true });
+      return await finishOk();
     }
     const msg = req.body?.message;
-    if (!msg) return res.json({ ok: true });
+    if (!msg) return await finishOk();
     const fromName =
       sanitizeString([msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' '), 60) || 'Telegram';
     const chatId = msg.chat?.id ? String(msg.chat.id) : '';
@@ -296,7 +308,7 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
           text: 'Viktorina savoli Telegram qoralamalari ro‘yxatiga qo‘shildi.',
         }).catch(() => undefined);
       }
-      return res.json({ ok: true });
+      return await finishOk();
     }
 
     if (msg.contact && msg.contact.phone_number && !isAdminCaller && senderId && /^\d{5,20}$/.test(senderId)) {
@@ -337,7 +349,7 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
           await sendSubTariffMenu(adminToken, senderId, 'Quyidagi obuna tariflaridan birini tanlang:');
         }
       }
-      return res.json({ ok: true });
+      return await finishOk();
     }
 
     const docMime = String(msg.document?.mime_type || '').toLowerCase();
@@ -349,13 +361,13 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
     // Route photos/PDFs from non-admin users to receipt processing so single-bot setups never drop receipts
     if (!isAdminCaller && (hasPhoto || isReceiptDocument)) {
       await handleReceiptPhotoMessage(msg, adminToken, state);
-      return res.json({ ok: true });
+      return await finishOk();
     }
 
     const text = sanitizeString(msg.text || msg.caption, 600);
     if (text.startsWith('/start') && adminToken && chatId) {
       const subHandled = await handleSubStartDeepLink(text, msg.from || {}, adminToken, state);
-      if (subHandled) return res.json({ ok: true });
+      if (subHandled) return await finishOk();
       const webAppUrl = resolvePublicOrigin(req);
       const loginApproved = approvePendingTelegramLogin(text, msg.from);
       const hasActiveSub = isSubscriberActive(state.subscribers[chatId]);
@@ -392,7 +404,7 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
         text: welcomeText,
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       }).catch(() => undefined);
-      return res.json({ ok: true });
+      return await finishOk();
     }
 
     if (text.length >= 10 && !text.startsWith('/')) {
@@ -415,8 +427,9 @@ export async function handleAdminWebhookPost(req: Request, res: Response): Promi
         }).catch(() => undefined);
       }
     }
-    return res.json({ ok: true });
+    return await finishOk();
   } finally {
     flushPersistAdminState();
+    await awaitPendingStateWrites().catch(() => undefined);
   }
 }

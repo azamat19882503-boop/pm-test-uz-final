@@ -1171,6 +1171,8 @@ export function AdminPanelView({
         <AdminSubscriptionsTab
           subscribers={overview?.subscribers || []}
           pendingApprovals={overview?.pendingApprovals || []}
+          storageMode={overview?.storageMode}
+          remoteStateDiag={overview?.remoteStateDiag}
           botStatus={botStatus}
           loading={overviewLoading}
           overviewError={overviewError}

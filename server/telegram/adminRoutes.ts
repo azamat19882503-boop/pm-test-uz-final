@@ -5,6 +5,9 @@ import {
   createRateLimiter,
   getAdminIdList,
   getAdminStateStorageMode,
+  getRemoteStateDiagnostic,
+  hasRemoteStateBackend,
+  hydrateAdminStateFromRemote,
   isValidSafeId,
   loadAdminState,
   normalizeTelegramTarget,
@@ -638,6 +641,9 @@ export function registerTelegramAdminRoutes(app: Express): void {
 
   // Safe non-secret webhook diagnostics for Admin Panel
   app.get('/api/admin/telegram/webhook-info', async (_req: Request, res: Response) => {
+    if (hasRemoteStateBackend()) {
+      await hydrateAdminStateFromRemote(true);
+    }
     const state = loadAdminState();
     const adminIds = getAdminIdList(state);
     const adminToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
@@ -685,6 +691,9 @@ export function registerTelegramAdminRoutes(app: Express): void {
     return res.json({
       ok: true,
       storageMode: getAdminStateStorageMode(),
+      remoteStateDiag: getRemoteStateDiagnostic(),
+      subscribersCount: Object.keys(state.subscribers).length,
+      pendingApprovalsCount: Object.keys(state.pendingApprovals).length,
       firebaseProjectId: getFirebaseProjectId() || '',
       firebaseDatabaseId: getFirebaseDatabaseId(),
       adminCredentialsConfigured: adminCredsConfigured,
