@@ -18,27 +18,21 @@ export function SessionHintBar({
 }: SessionHintBarProps) {
   return (
     <div className="space-y-3 pt-1">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onRequestHint}
-          disabled={hintLoading || hintStep >= 2}
-          className="h-9 px-3.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
-        >
-          <span>
-            {hintLoading
-              ? 'Tayyorlanmoqda...'
-              : hintStep === 0
-                ? 'Yordam olish'
-                : hintStep === 1
-                  ? 'Yana yordam olish (2/2)'
-                  : 'Yordam berildi'}
+      {!hintText && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onRequestHint}
+            disabled={hintLoading}
+            className="h-9 px-3.5 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+          >
+            <span>{hintLoading ? 'Tayyorlanmoqda...' : 'Yordam olish'}</span>
+          </button>
+          <span className="text-[11px] text-slate-400 hidden sm:inline">
+            Klaviatura: <span className="font-mono">1–4</span> yoki <span className="font-mono">A–D</span>
           </span>
-        </button>
-        <span className="text-[11px] text-slate-400 hidden sm:inline">
-          Klaviatura: <span className="font-mono">1–4</span> yoki <span className="font-mono">A–D</span>
-        </span>
-      </div>
+        </div>
+      )}
 
       {hintText && (
         <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs sm:text-sm text-amber-950 leading-relaxed flex items-start gap-2.5">
@@ -46,7 +40,7 @@ export function SessionHintBar({
           <div className="flex-1 space-y-2">
             <div>
               <div className="font-semibold text-amber-900 text-xs mb-0.5">
-                Ustoz yordami (javobni ochmasdan):
+                Ustoz yordami:
               </div>
               {hintText}
             </div>

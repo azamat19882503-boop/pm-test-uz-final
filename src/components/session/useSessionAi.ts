@@ -200,6 +200,7 @@ export function useSessionAi({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: currentQuestion.prompt,
+            options: currentQuestion.options,
             selectedOption:
               selectedOption !== null ? currentQuestion.options[selectedOption] : '',
             correctOption: currentQuestion.options[currentQuestion.correctIndex],
@@ -215,25 +216,13 @@ export function useSessionAi({
       const data = await readJsonSafe<{ explanation?: string; error?: string }>(res);
       if (explainRunIdRef.current !== runId) return;
       if (!res.ok || !data?.explanation) {
-        const fallbackExplanation = currentQuestion.explanation?.trim();
-        if (fallbackExplanation) {
-          setAiExplainText(fallbackExplanation);
-          setAiExplainError('');
-          return;
-        }
-        setAiExplainError(data?.error || 'Tushuntirish olib bo‘lmadi. Qayta urinib ko‘ring.');
+        setAiExplainError(data?.error || 'Batafsil tushuntirish olib bo‘lmadi. Qayta urinib ko‘ring.');
         return;
       }
       setAiExplainText(data.explanation);
       void onAiUsed();
     } catch (err) {
       if (explainRunIdRef.current !== runId) return;
-      const fallbackExplanation = currentQuestion.explanation?.trim();
-      if (fallbackExplanation) {
-        setAiExplainText(fallbackExplanation);
-        setAiExplainError('');
-        return;
-      }
       setAiExplainError(
         isFetchTimeoutError(err) ? err.message : 'Tarmoq xatoligi. Internet aloqasini tekshiring.',
       );

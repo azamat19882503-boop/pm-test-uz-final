@@ -46,7 +46,7 @@ export function registerTtsRoutes(app: Express): void {
         });
       }
 
-      const rawText = sanitizeString(req.body?.text, 1200);
+      const rawText = sanitizeString(req.body?.text, 1800);
       if (!rawText) {
         return res.status(400).json({ error: 'O‘qiladigan matn bo‘sh bo‘lishi mumkin emas.' });
       }
@@ -55,7 +55,7 @@ export function registerTtsRoutes(app: Express): void {
       const preparedText =
         langParam === 'en'
           ? rawText.replace(/\s+/g, ' ').trim().slice(0, 750)
-          : normalizeUzbekTextForTts(rawText, 1400);
+          : normalizeUzbekTextForTts(rawText, 2200);
 
       if (!preparedText) {
         return res.status(400).json({ error: 'O‘qiladigan matn bo‘sh bo‘lishi mumkin emas.' });

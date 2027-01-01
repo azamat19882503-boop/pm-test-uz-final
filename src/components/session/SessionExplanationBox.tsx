@@ -89,9 +89,9 @@ export function SessionExplanationBox({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-bold text-[#0F2140]">Yechim izohi</div>
           <AudioHintButton
-            text={aiExplainText || question.explanation}
+            text={question.explanation}
             label="Ovozli tinglash"
-            lang={question.subject === 'ingliz_tili' && !aiExplainText ? 'auto' : 'uz'}
+            lang={question.subject === 'ingliz_tili' ? 'auto' : 'uz'}
             compact
           />
         </div>
@@ -101,8 +101,16 @@ export function SessionExplanationBox({
       </div>
 
       {aiExplainText && (
-        <div className="p-4 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-1.5">
-          <div className="text-xs font-bold text-[#1D4ED8]">Batafsil tushuntirish</div>
+        <div className="p-4 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[#1D4ED8]">Batafsil tushuntirish</div>
+            <AudioHintButton
+              text={aiExplainText}
+              label="Ovozli tinglash"
+              lang="uz"
+              compact
+            />
+          </div>
           <p className="text-sm text-[#1E3A8A] leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere]">
             {aiExplainText}
           </p>

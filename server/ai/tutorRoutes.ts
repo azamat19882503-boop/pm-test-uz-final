@@ -21,6 +21,9 @@ export function registerTutorRoutes(app: Express): void {
       }
 
       const promptText = sanitizeString(req.body?.prompt, 600);
+      const options: string[] = Array.isArray(req.body?.options)
+        ? req.body.options.slice(0, 4).map((o: unknown) => sanitizeString(o, 200))
+        : [];
       const selectedOption = sanitizeString(req.body?.selectedOption, 200);
       const correctOption = sanitizeString(req.body?.correctOption, 200);
       const subject = sanitizeString(req.body?.subject, 40);
@@ -32,18 +35,38 @@ export function registerTutorRoutes(app: Express): void {
         return res.status(400).json({ error: "Savol va to'g'ri javob maydonlari majburiy." });
       }
 
+      const isStudentCorrect = Boolean(
+        selectedOption &&
+          selectedOption.trim().toLowerCase() === correctOption.trim().toLowerCase(),
+      );
+
+      const formattedOptions =
+        options.length > 0
+          ? `Variantlar: ${options.map((opt, idx) => `${String.fromCharCode(65 + idx)}) ${opt}`).join(' | ')}`
+          : '';
+
       const input = [
         `Fan: ${subject} (${topic})`,
-        `O'quvchi sinfi: ${grade}`,
+        `O‘quvchi sinfi: ${grade}`,
         `Savol: ${promptText}`,
-        selectedOption ? `O'quvchi tanlagan javob: ${selectedOption}` : "O'quvchi yechimni bilishni xohlaydi.",
-        `To'g'ri javob: ${correctOption}`,
-        baseExplanation ? `Metodik asos: ${baseExplanation}` : '',
+        formattedOptions,
+        selectedOption
+          ? `O‘quvchi tanlagan javob: ${selectedOption} (${isStudentCorrect ? 'to‘g‘ri' : 'noto‘g‘ri'})`
+          : "O‘quvchi hali variant tanlamagan, batafsil yechimni bilishni xohlaydi.",
+        `To‘g‘ri javob: ${correctOption}`,
+        baseExplanation
+          ? `Qisqa yechim izohi (ekranda tepada allaqachon ko‘rinib turibdi — buni AYNAN takrorlama, uning o‘rniga sodda misol va tushunarli mantiq bilan chuqurroq tushuntir): ${baseExplanation}`
+          : '',
         '',
-        "Ushbu savolni 9–11 yoshli o'quvchi tushunadigan sodda o'zbek tilida 3–4 ta qisqa va tushunarli bosqichdan iborat ixcham matn shaklida tushuntirib ber.",
-        "Har bir bosqich 1–2 qisqa gapdan oshmasin (1), 2), 3), 4) ko'rinishida).",
-        "Kirish maqtovlari va dalda beruvchi iboralarni ('Barakalla', 'Ajoyib', 'Ofarin', 'Hechqisi yo'q', 'Balli') ishlatma — darhol 1-bosqichdan boshla.",
-        "Hech qanday murakkab atama va markdown sarlavha belgilarini (#) ishlatma.",
+        "Ushbu savolni 3–4-sinf o‘quvchisi (9–11 yosh) osongina tushunadigan sodda va iliq o‘zbek tilida aynan quyidagi 4 ta bo‘limda batafsil tushuntirib ber:",
+        '1. Masala shartini tushunish: nima ma’lum va nimani topish kerakligini 1–2 sodda gapda yoz.',
+        '2. Qadam-baqadam yechish: har bir amal nega aynan shunday bajarilishini sodda qilib tushuntir va kerakli formula yoki qoidani eslat.',
+        isStudentCorrect
+          ? '3. Xatolik tahlili: o‘quvchi to‘g‘ri javobni topgan; bu savolda boshqa o‘quvchilar qayerda adashishi (qaysi chalg‘ituvchi variantga tushishi) mumkinligini qisqa tushuntir.'
+          : `3. Xatolik tahlili: o‘quvchi "${selectedOption}" variantini tanlagan — u qayerda adashgan bo‘lishi mumkinligini muloyimlik bilan, ranjitmasdan tushuntir.`,
+        '4. Tekshirish va xulosa: natijani qisqa tekshirib ko‘rsat va yakuniy javobni aniq ayt.',
+        '',
+        "Muhim qoidalar: tepada ko‘rinib turgan qisqa yechim izohini aynan ko‘chirib yozma. Markdown sarlavha (#), yulduzcha (**), orqa qo‘shtirnoq (`) ishlatma. Kirish maqtovlari ('Barakalla', 'Ajoyib', 'Ofarin', 'Hechqisi yo‘q') yozmasdan darhol '1. Masala shartini tushunish:' dan boshla.",
       ]
         .filter(Boolean)
         .join('\n');
@@ -53,7 +76,7 @@ export function registerTutorRoutes(app: Express): void {
         params: {
           input,
           system_instruction:
-            "Sen PM-Ustoz platformasidagi aniq va tajribali shaxsiy repetitorisan. O‘zbekistonlik 3–4-sinf o‘quvchilarini Prezident maktablari imtihoniga tayyorlaysan. O‘zingni AI yoki bot deb atama. Maqtov iboralarisiz darhol 3–4 ta qisqa bosqichli yechimni zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) yoz. Javob juda ixcham (maksimal 110 so‘z) bo‘lsin.",
+            "Sen PM-Ustoz platformasidagi tajribali boshlang‘ich sinf repetitorisan. 3–4-sinf o‘quvchilarini Prezident maktablari imtihoniga tayyorlaysan. O‘zingni AI yoki bot deb atama. Qisqa yechim izohini aynan takrorlamasdan, berilgan 4 ta bo‘limda (1. Masala shartini tushunish, 2. Qadam-baqadam yechish, 3. Xatolik tahlili, 4. Tekshirish va xulosa) zamonaviy o‘zbek lotin alifbosida (o‘, g‘, ’ belgilarini to‘g‘ri qo‘llab) sodda, aniq va tushunarli tushuntirish yoz. Markdown belgilar (#, **, `) ishlatma. Javob maksimal 220 so‘z bo‘lsin.",
           store: false,
         },
         timeoutMs: AI_EXPLAIN_TIMEOUT_MS,

@@ -186,6 +186,7 @@ function stripMarkdownAndNoise(text: string): string {
     .replace(/(^|\s)\*([^*\s][^*]*?)\*(?=\s|$|[.,!?;:])/g, '$1$2')
     .replace(/^#{1,6}\s*/gm, '')
     .replace(/^[•●▪▸►\-*]\s+/gm, '')
+    .replace(/\(\s*javobni\s+ochmasdan\s*\)/gi, '')
     .replace(/\r\n/g, '\n')
     .replace(/\n{2,}/g, '. ')
     .replace(/\n/g, '. ');
