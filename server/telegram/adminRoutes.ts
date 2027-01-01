@@ -16,11 +16,7 @@ import {
 } from '../shared.js';
 import { requireAdminAuth } from '../adminAuth.js';
 import { getDefaultBotUsername, getDefaultSiteUrl } from '../platformConfig.js';
-import {
-  firebaseDatabaseId,
-  firebaseProjectId,
-  hasExplicitAdminCredentials,
-} from '../../src/lib/firebase-admin.js';
+import { getFirebaseDatabaseId, getFirebaseProjectId } from '../firebaseToken.js';
 import { handleTelegramFileProxy } from './fileProxy.js';
 
 const INACTIVE_THRESHOLD_MS = 48 * 60 * 60 * 1000;
@@ -679,12 +675,17 @@ export function registerTelegramAdminRoutes(app: Express): void {
       sameToken ? Promise.resolve(null) : inspectBot(subToken),
     ]);
 
+    const adminCredsConfigured = Boolean(
+      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
+        (process.env.FIREBASE_SERVICE_ACCOUNT_KEY || '').trim() ||
+        (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
+    );
     return res.json({
       ok: true,
       storageMode: getAdminStateStorageMode(),
-      firebaseProjectId: firebaseProjectId || '',
-      firebaseDatabaseId,
-      adminCredentialsConfigured: hasExplicitAdminCredentials,
+      firebaseProjectId: getFirebaseProjectId() || '',
+      firebaseDatabaseId: getFirebaseDatabaseId(),
+      adminCredentialsConfigured: adminCredsConfigured,
       adminIdsCount: adminIds.length,
       webhookSecretConfigured: Boolean((process.env.TELEGRAM_WEBHOOK_SECRET || '').trim()),
       sharedBotToken: sameToken,

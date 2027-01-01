@@ -1117,6 +1117,8 @@ export function AdminPanelView({
           botStatus={botStatus}
           loading={overviewLoading}
           overviewError={overviewError}
+          isSignedIn={isSignedIn}
+          isAdmin={isAdmin}
           onRefresh={() => void loadOverview()}
           onSyncSubscriptionToFirestore={onUpdateSubscription}
         />

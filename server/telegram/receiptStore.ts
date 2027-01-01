@@ -1,10 +1,7 @@
-import { Timestamp } from 'firebase-admin/firestore';
 import {
-  adminDb,
-  firebaseDatabaseId,
-  firebaseProjectId,
-  hasExplicitAdminCredentials,
-} from '../../src/lib/firebase-admin.js';
+  getFirebaseDatabaseId,
+  getFirebaseProjectId,
+} from '../firebaseToken.js';
 import type { SubPlan } from '../shared.js';
 
 export const PAYMENT_RECEIPTS_COLLECTION = 'paymentReceipts';
@@ -37,6 +34,7 @@ export interface ReceiptWriteResult {
   ok: boolean;
   id?: string;
   databaseId: string;
+  skipped?: boolean;
   error?: string;
   code?: string;
 }
@@ -66,21 +64,82 @@ function getErrMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function hasExplicitAdminCredentialsEnv(): boolean {
+  return Boolean(
+    (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
+      (process.env.FIREBASE_SERVICE_ACCOUNT_KEY || '').trim() ||
+      (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
+  );
+}
+
+async function loadLazyFirestore(): Promise<{
+  db: import('firebase-admin/firestore').Firestore;
+  Timestamp: typeof import('firebase-admin/firestore').Timestamp;
+  databaseId: string;
+} | null> {
+  if (!hasExplicitAdminCredentialsEnv()) {
+    return null;
+  }
+  try {
+    const [{ getAdminDb, getFirebaseAdminDatabaseId }, firestoreMod] = await Promise.all([
+      import('../../src/lib/firebase-admin.js'),
+      import('firebase-admin/firestore'),
+    ]);
+    const db = await getAdminDb();
+    if (!db) return null;
+    return {
+      db,
+      Timestamp: firestoreMod.Timestamp,
+      databaseId: getFirebaseAdminDatabaseId(),
+    };
+  } catch (err) {
+    console.error('[paymentReceipts] Could not load firebase-admin/firestore:', {
+      projectId: getFirebaseProjectId() || '(unset)',
+      databaseId: getFirebaseDatabaseId(),
+      message: getErrMessage(err),
+    });
+    return null;
+  }
+}
+
+let loggedMissingCredsOnce = false;
+
 /**
  * Persists a payment receipt metadata document into the configured named Firestore
- * database (`paymentReceipts`). Never throws so Telegram webhook ack & forwarding
- * are never interrupted if Firestore Admin IAM/credentials are not yet configured.
+ * database (`paymentReceipts`). Uses lazy dynamic imports so serverless routes
+ * never fail on cold-start when Admin SDK credentials are not configured.
  */
 export async function savePaymentReceiptToFirestore(
   input: PaymentReceiptWriteInput,
 ): Promise<ReceiptWriteResult> {
   const docId = sanitizeReceiptDocId(input.id || input.userId || input.telegramId);
-  const nowMs = typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
-    ? input.updatedAtMs
-    : Date.now();
-  const createdMs = typeof input.createdAtMs === 'number' && Number.isFinite(input.createdAtMs)
-    ? input.createdAtMs
-    : nowMs;
+  const databaseId = getFirebaseDatabaseId();
+  const fsCtx = await loadLazyFirestore();
+  if (!fsCtx) {
+    if (!loggedMissingCredsOnce) {
+      loggedMissingCredsOnce = true;
+      console.warn(
+        '[paymentReceipts] Skipping server-side Firestore write: FIREBASE_SERVICE_ACCOUNT_JSON / GOOGLE_APPLICATION_CREDENTIALS is not configured.',
+      );
+    }
+    return {
+      ok: false,
+      skipped: true,
+      id: docId,
+      databaseId,
+      code: 'missing-admin-credentials',
+      error: 'Server Admin SDK credentials are not configured.',
+    };
+  }
+
+  const nowMs =
+    typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
+      ? input.updatedAtMs
+      : Date.now();
+  const createdMs =
+    typeof input.createdAtMs === 'number' && Number.isFinite(input.createdAtMs)
+      ? input.createdAtMs
+      : nowMs;
   const safeFileId = String(input.fileId || '').trim().slice(0, 200);
   const receiptUrl = buildTelegramReceiptFileUrl(safeFileId);
   const safeDays = Math.max(0, Math.min(3650, Math.floor(Number(input.days) || 0)));
@@ -105,38 +164,38 @@ export async function savePaymentReceiptToFirestore(
     receiptNote: String(input.receiptNote || '').trim().slice(0, 320),
     source: input.source,
     hasInlineImage: Boolean(input.hasInlineImage),
-    expiresAt: typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt)
-      ? Math.floor(input.expiresAt)
-      : null,
-    createdAt: Timestamp.fromMillis(createdMs),
-    updatedAt: Timestamp.fromMillis(nowMs),
+    expiresAt:
+      typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt)
+        ? Math.floor(input.expiresAt)
+        : null,
+    createdAt: fsCtx.Timestamp.fromMillis(createdMs),
+    updatedAt: fsCtx.Timestamp.fromMillis(nowMs),
   };
 
   if (input.reviewedBy) {
     payload.reviewedBy = String(input.reviewedBy).trim().slice(0, 120);
-    payload.reviewedAt = Timestamp.fromMillis(nowMs);
+    payload.reviewedAt = fsCtx.Timestamp.fromMillis(nowMs);
   }
 
   try {
-    await adminDb
+    await fsCtx.db
       .collection(PAYMENT_RECEIPTS_COLLECTION)
       .doc(docId)
       .set(payload, { merge: true });
-    return { ok: true, id: docId, databaseId: firebaseDatabaseId };
+    return { ok: true, id: docId, databaseId: fsCtx.databaseId };
   } catch (err) {
     const code = getErrCode(err);
     const message = getErrMessage(err);
     console.error('[paymentReceipts] Failed to save receipt to Firestore:', {
-      projectId: firebaseProjectId || '(unset)',
-      databaseId: firebaseDatabaseId,
-      hasExplicitAdminCredentials,
+      projectId: getFirebaseProjectId() || '(unset)',
+      databaseId: fsCtx.databaseId,
       docId,
       telegramId: input.telegramId,
       source: input.source,
       code,
       message,
     });
-    return { ok: false, id: docId, databaseId: firebaseDatabaseId, code, error: message };
+    return { ok: false, id: docId, databaseId: fsCtx.databaseId, code, error: message };
   }
 }
 
@@ -155,7 +214,10 @@ export async function updatePaymentReceiptStatusInFirestore(opts: {
   expiresAt?: number | null;
   reviewedBy?: string;
 }): Promise<void> {
-  const nowTs = Timestamp.fromMillis(Date.now());
+  const fsCtx = await loadLazyFirestore();
+  if (!fsCtx) return;
+
+  const nowTs = fsCtx.Timestamp.fromMillis(Date.now());
   const patch: Record<string, unknown> = {
     status: opts.status,
     updatedAt: nowTs,
@@ -175,9 +237,10 @@ export async function updatePaymentReceiptStatusInFirestore(opts: {
     patch.amountUzs = amt;
   }
   if (opts.expiresAt !== undefined) {
-    patch.expiresAt = typeof opts.expiresAt === 'number' && Number.isFinite(opts.expiresAt)
-      ? Math.floor(opts.expiresAt)
-      : null;
+    patch.expiresAt =
+      typeof opts.expiresAt === 'number' && Number.isFinite(opts.expiresAt)
+        ? Math.floor(opts.expiresAt)
+        : null;
   }
 
   const targetIds = new Set<string>(
@@ -188,7 +251,7 @@ export async function updatePaymentReceiptStatusInFirestore(opts: {
   }
 
   try {
-    const col = adminDb.collection(PAYMENT_RECEIPTS_COLLECTION);
+    const col = fsCtx.db.collection(PAYMENT_RECEIPTS_COLLECTION);
     if (opts.telegramId && /^\d{5,20}$/.test(opts.telegramId.trim())) {
       const snap = await col
         .where('telegramId', '==', opts.telegramId.trim())
@@ -211,8 +274,8 @@ export async function updatePaymentReceiptStatusInFirestore(opts: {
     await Promise.all(updates);
   } catch (err) {
     console.error('[paymentReceipts] Failed to update receipt status in Firestore:', {
-      projectId: firebaseProjectId || '(unset)',
-      databaseId: firebaseDatabaseId,
+      projectId: getFirebaseProjectId() || '(unset)',
+      databaseId: fsCtx.databaseId,
       telegramId: opts.telegramId || '',
       status: opts.status,
       code: getErrCode(err),

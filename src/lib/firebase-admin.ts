@@ -1,16 +1,8 @@
 import fs from 'fs';
 import path from 'path';
-import {
-  cert,
-  getApp,
-  getApps,
-  initializeApp,
-  type App,
-  type AppOptions,
-  type ServiceAccount,
-} from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import type { App, AppOptions, ServiceAccount } from 'firebase-admin/app';
+import type { Auth } from 'firebase-admin/auth';
+import type { Firestore } from 'firebase-admin/firestore';
 
 const DEFAULT_FIRESTORE_DATABASE_ID = 'ai-studio-c3465440-5192-48d1-8068-a2c48142d709';
 
@@ -54,9 +46,8 @@ function parseServiceAccountFromEnv(): ServiceAccount | null {
 }
 
 const localConfig = readLocalAppletConfig();
-const serviceAccount = parseServiceAccountFromEnv();
 
-function resolveFirebaseProjectId(): string | undefined {
+export function getFirebaseAdminProjectId(): string | undefined {
   const fromEnv = (
     process.env.FIREBASE_PROJECT_ID ||
     process.env.VITE_FIREBASE_PROJECT_ID ||
@@ -64,6 +55,7 @@ function resolveFirebaseProjectId(): string | undefined {
   ).trim();
   if (fromEnv) return fromEnv;
 
+  const serviceAccount = parseServiceAccountFromEnv();
   const saProjectId =
     serviceAccount && typeof (serviceAccount as { project_id?: unknown }).project_id === 'string'
       ? String((serviceAccount as { project_id?: string }).project_id).trim()
@@ -75,7 +67,7 @@ function resolveFirebaseProjectId(): string | undefined {
     : undefined;
 }
 
-function resolveFirebaseDatabaseId(): string {
+export function getFirebaseAdminDatabaseId(): string {
   const fromEnv = (
     process.env.FIREBASE_DATABASE_ID ||
     process.env.VITE_FIREBASE_DATABASE_ID ||
@@ -90,27 +82,86 @@ function resolveFirebaseDatabaseId(): string {
   return DEFAULT_FIRESTORE_DATABASE_ID;
 }
 
-export const firebaseProjectId = resolveFirebaseProjectId();
-export const firebaseDatabaseId = resolveFirebaseDatabaseId();
-export const hasExplicitAdminCredentials = Boolean(
-  serviceAccount || (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
-);
-
-function initAdminApp(): App {
-  if (getApps().length > 0) return getApp();
-  const options: AppOptions = {};
-  if (firebaseProjectId) options.projectId = firebaseProjectId;
-  if (serviceAccount) options.credential = cert(serviceAccount);
-  return Object.keys(options).length > 0 ? initializeApp(options) : initializeApp();
+export function hasExplicitFirebaseAdminCredentials(): boolean {
+  return Boolean(
+    (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim() ||
+      (process.env.FIREBASE_SERVICE_ACCOUNT_KEY || '').trim() ||
+      (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
+  );
 }
 
-export const adminApp: App = initAdminApp();
-export const adminAuth = getAuth(adminApp);
+export const firebaseProjectId = getFirebaseAdminProjectId();
+export const firebaseDatabaseId = getFirebaseAdminDatabaseId();
+export const hasExplicitAdminCredentials = hasExplicitFirebaseAdminCredentials();
 
-function initAdminFirestore(): Firestore {
-  return firebaseDatabaseId && firebaseDatabaseId !== '(default)'
-    ? getFirestore(adminApp, firebaseDatabaseId)
-    : getFirestore(adminApp);
+let cachedAdminApp: App | null = null;
+let cachedAdminDb: Firestore | null = null;
+let cachedAdminAuth: Auth | null = null;
+let initFailed = false;
+
+/**
+ * Lazily imports and initializes `firebase-admin/app` so serverless API routes
+ * (`/api/admin`, `/api/telegram-webhook`) never crash at cold-start when the
+ * Admin SDK or service-account credentials are unavailable.
+ */
+export async function getAdminApp(): Promise<App | null> {
+  if (cachedAdminApp) return cachedAdminApp;
+  if (initFailed) return null;
+
+  try {
+    const adminAppMod = await import('firebase-admin/app');
+    if (adminAppMod.getApps().length > 0) {
+      cachedAdminApp = adminAppMod.getApp();
+      return cachedAdminApp;
+    }
+
+    const projectId = getFirebaseAdminProjectId();
+    const serviceAccount = parseServiceAccountFromEnv();
+    const options: AppOptions = {};
+    if (projectId) options.projectId = projectId;
+    if (serviceAccount) {
+      options.credential = adminAppMod.cert(serviceAccount);
+    }
+
+    cachedAdminApp = Object.keys(options).length > 0
+      ? adminAppMod.initializeApp(options)
+      : adminAppMod.initializeApp();
+    return cachedAdminApp;
+  } catch (err) {
+    initFailed = true;
+    console.error('[firebase-admin] Lazy app initialization failed:', err);
+    return null;
+  }
 }
 
-export const adminDb: Firestore = initAdminFirestore();
+export async function getAdminAuth(): Promise<Auth | null> {
+  if (cachedAdminAuth) return cachedAdminAuth;
+  const app = await getAdminApp();
+  if (!app) return null;
+  try {
+    const { getAuth } = await import('firebase-admin/auth');
+    cachedAdminAuth = getAuth(app);
+    return cachedAdminAuth;
+  } catch (err) {
+    console.error('[firebase-admin] Lazy getAuth failed:', err);
+    return null;
+  }
+}
+
+export async function getAdminDb(): Promise<Firestore | null> {
+  if (cachedAdminDb) return cachedAdminDb;
+  if (!hasExplicitFirebaseAdminCredentials()) {
+    return null;
+  }
+  const app = await getAdminApp();
+  if (!app) return null;
+  try {
+    const { getFirestore } = await import('firebase-admin/firestore');
+    const dbId = getFirebaseAdminDatabaseId();
+    cachedAdminDb = dbId && dbId !== '(default)' ? getFirestore(app, dbId) : getFirestore(app);
+    return cachedAdminDb;
+  } catch (err) {
+    console.error('[firebase-admin] Lazy getFirestore failed:', err);
+    return null;
+  }
+}

@@ -51,6 +51,8 @@ interface AdminSubscriptionsTabProps {
   };
   loading: boolean;
   overviewError?: string;
+  isSignedIn?: boolean;
+  isAdmin?: boolean;
   onRefresh: () => void;
   onSyncSubscriptionToFirestore?: (
     uid: string,
@@ -110,6 +112,8 @@ export function AdminSubscriptionsTab({
   botStatus,
   loading,
   overviewError = '',
+  isSignedIn = true,
+  isAdmin = true,
   onRefresh,
   onSyncSubscriptionToFirestore,
 }: AdminSubscriptionsTabProps) {
@@ -151,6 +155,11 @@ export function AdminSubscriptionsTab({
   } | null>(null);
 
   const loadFirestoreReceipts = useCallback(async () => {
+    if (!isSignedIn || !isAdmin) {
+      setFirestoreReceipts([]);
+      setReceiptsDebug({ databaseId: activeFirestoreDatabaseId });
+      return;
+    }
     setReceiptsLoading(true);
     try {
       const result = await fetchPaymentReceiptsForAdmin();
@@ -163,7 +172,7 @@ export function AdminSubscriptionsTab({
     } finally {
       setReceiptsLoading(false);
     }
-  }, []);
+  }, [isAdmin, isSignedIn]);
 
   useEffect(() => {
     void loadFirestoreReceipts();
@@ -758,7 +767,10 @@ export function AdminSubscriptionsTab({
         } | null;
       } | null;
       if (!res.ok || !data) {
-        setNotice(data?.error || 'Webhook holatini tekshirib bo‘lmadi.');
+        setNotice(
+          data?.error ||
+            `Webhook holatini tekshirib bo‘lmadi (HTTP ${res.status}).`,
+        );
       } else {
         setWebhookInfo({
           storageMode: data.storageMode || 'unknown',
@@ -827,21 +839,36 @@ export function AdminSubscriptionsTab({
         </div>
       )}
 
-      {(overviewError || receiptsDebug.error) && (
-        <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-[12.5px] text-[#991B1B] flex items-start gap-2.5">
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#DC2626]" />
+      {(overviewError || (receiptsDebug.error && receiptsDebug.errorCode !== 'auth/unauthenticated')) && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-[12.5px] flex items-start gap-2.5 ${
+            overviewError
+              ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+              : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
+          }`}
+        >
+          <AlertTriangle
+            className={`h-4 w-4 shrink-0 mt-0.5 ${
+              overviewError ? 'text-[#DC2626]' : 'text-[#D97706]'
+            }`}
+          />
           <div className="space-y-1 min-w-0">
-            <div className="font-bold">Cheklarni yuklashda diagnostika xatosi</div>
+            <div className="font-bold">
+              {overviewError
+                ? 'Cheklarni yuklashda diagnostika xatosi'
+                : 'Firestore cheklar jadvali (paymentReceipts) hali ruxsat etilmagan'}
+            </div>
             {overviewError && (
               <div className="break-words">
                 <strong>Server (/api/admin/overview):</strong> {overviewError}
               </div>
             )}
-            {receiptsDebug.error && (
+            {receiptsDebug.error && receiptsDebug.errorCode !== 'auth/unauthenticated' && (
               <div className="break-words">
                 <strong>Firestore (paymentReceipts · DB: {receiptsDebug.databaseId}):</strong>{' '}
-                {receiptsDebug.errorCode ? `[${receiptsDebug.errorCode}] ` : ''}
-                {receiptsDebug.error}
+                {receiptsDebug.errorCode === 'permission-denied'
+                  ? 'Firebase Console → Firestore Database → Rules bo‘limiga yangilangan firestore.rules (paymentReceipts qoidasi) ni joylang. Ungacha cheklar server (/api/admin/overview) orqali ishlaydi.'
+                  : `${receiptsDebug.errorCode ? `[${receiptsDebug.errorCode}] ` : ''}${receiptsDebug.error}`}
               </div>
             )}
           </div>

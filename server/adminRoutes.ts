@@ -193,11 +193,20 @@ export function registerAdminRoutes(app: Express): void {
 
   // Admin overview snapshot (traffic, activity, exam attempts, drafts, subscribers, bot status)
   app.get('/api/admin/overview', requireAdminAuth, (req: Request, res: Response) => {
-    const rawRange = String(req.query.range || 'all');
-    const range: 'today' | '7d' | 'all' =
-      rawRange === 'today' || rawRange === '7d' ? rawRange : 'all';
-    const state = loadAdminState();
-    return res.json(computeOverview(state, range));
+    try {
+      const rawRange = String(req.query.range || 'all');
+      const range: 'today' | '7d' | 'all' =
+        rawRange === 'today' || rawRange === '7d' ? rawRange : 'all';
+      const state = loadAdminState();
+      return res.json(computeOverview(state, range));
+    } catch (err) {
+      console.error('/api/admin/overview error:', err);
+      return res.status(500).json({
+        error: err instanceof Error
+          ? `Server xatosi (/api/admin/overview): ${err.message.slice(0, 180)}`
+          : 'Server xatosi (/api/admin/overview).',
+      });
+    }
   });
 
   // Exam attempts audit log

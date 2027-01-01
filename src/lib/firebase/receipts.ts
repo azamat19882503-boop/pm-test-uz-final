@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import {
   activeFirestoreDatabaseId,
+  auth,
   db,
   isFirebaseConfigured,
 } from './core.ts';
@@ -80,6 +81,16 @@ export async function fetchPaymentReceiptsForAdmin(): Promise<FetchPaymentReceip
     };
   }
 
+  if (!auth?.currentUser) {
+    return {
+      receipts: [],
+      databaseId: activeFirestoreDatabaseId,
+      configured: true,
+      error: 'Firestore cheklarini ko‘rish uchun administrator sifatida Google orqali kiring.',
+      errorCode: 'auth/unauthenticated',
+    };
+  }
+
   try {
     const q = query(
       collection(db, PAYMENT_RECEIPTS_COLLECTION),
@@ -142,11 +153,15 @@ export async function fetchPaymentReceiptsForAdmin(): Promise<FetchPaymentReceip
         ? String((err as { code?: unknown }).code || '')
         : '';
     const message = err instanceof Error ? err.message : String(err);
-    console.error('[paymentReceipts] Client Firestore query failed:', {
-      databaseId: activeFirestoreDatabaseId,
-      code,
-      message,
-    });
+    if (code === 'permission-denied') {
+      console.warn('[paymentReceipts] Missing Firestore rules for paymentReceipts on DB:', activeFirestoreDatabaseId);
+    } else {
+      console.error('[paymentReceipts] Client Firestore query failed:', {
+        databaseId: activeFirestoreDatabaseId,
+        code,
+        message,
+      });
+    }
     return {
       receipts: [],
       databaseId: activeFirestoreDatabaseId,
