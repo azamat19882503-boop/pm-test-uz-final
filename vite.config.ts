@@ -103,11 +103,23 @@ export default defineConfig(({command, mode}) => {
         workbox: {
           skipWaiting: true,
           clientsClaim: true,
-          navigateFallbackDenylist: [/^\/api\//],
+          cleanupOutdatedCaches: true,
+          navigateFallback: null,
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//],
           globPatterns: ['**/*.{js,css,html,svg,png,jpg,webp,ico,woff2}'],
-          globIgnores: ['**/src/assets/images/*.jpg'],
+          globIgnores: ['**/src/assets/images/*.jpg', '**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: ({request}) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'html-pages',
+                networkTimeoutSeconds: 4,
+                expiration: { maxEntries: 5, maxAgeSeconds: 60 * 60 * 24 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

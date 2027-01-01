@@ -5,6 +5,44 @@
       "maxDuration": 60
     }
   },
+  "headers": [
+    {
+      "source": "/",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/index.html",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/registerSW.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    }
+  ],
   "rewrites": [
     { "source": "/api/health", "destination": "/api/health" },
     { "source": "/api/uzbek-tts", "destination": "/api/ai?__path=uzbek-tts" },
@@ -20,6 +58,6 @@
     { "source": "/api/admin/(.*)", "destination": "/api/admin?__path=admin/$1" },
     { "source": "/api/telegram/(.*)", "destination": "/api/telegram-webhook?__path=telegram/$1" },
     { "source": "/api/telegram-webhook", "destination": "/api/telegram-webhook" },
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|assets/|sw\\.js|registerSW\\.js|manifest\\.webmanifest|workbox-).*)", "destination": "/index.html" }
   ]
 }

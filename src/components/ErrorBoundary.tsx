@@ -1,4 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import {
+  forceReloadFresh,
+  isChunkLoadError,
+  tryRecoverFromChunkError,
+} from '../lib/chunkRecovery.ts';
 
 interface Props {
   children: ReactNode;
@@ -7,27 +12,48 @@ interface Props {
 interface State {
   hasError: boolean;
   message: string;
+  isRecoveringChunk: boolean;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
   state: State = {
     hasError: false,
     message: '',
+    isRecoveringChunk: false,
   };
 
   static getDerivedStateFromError(error: Error): State {
+    const isChunk = isChunkLoadError(error);
     return {
       hasError: true,
       message: error.message || "Kutilmagan xatolik yuz berdi.",
+      isRecoveringChunk: isChunk,
     };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (isChunkLoadError(error) && tryRecoverFromChunkError()) {
+      return;
+    }
+    if (this.state.isRecoveringChunk) {
+      this.setState({ isRecoveringChunk: false });
+    }
     console.error('UI ErrorBoundary caught:', error, info);
   }
 
   render() {
     if (this.state.hasError) {
+      if (this.state.isRecoveringChunk) {
+        return (
+          <div className="min-h-screen flex items-center justify-center bg-[#F4F7FC] px-6 py-12">
+            <div className="text-center space-y-3">
+              <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin" />
+              <p className="text-sm font-medium text-slate-600">Yuklanmoqda...</p>
+            </div>
+          </div>
+        );
+      }
+
       return (
         <div className="min-h-screen flex items-center justify-center bg-[#F7F8FA] px-6 py-12">
           <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center">
@@ -41,7 +67,7 @@ export class ErrorBoundary extends Component<Props, State> {
             </p>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => forceReloadFresh()}
               className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
             >
               Sahifani yangilash
