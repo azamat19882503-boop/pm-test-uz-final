@@ -655,7 +655,7 @@ export function DailySessionView({
                   <SessionExplanationBox
                     question={currentQuestion}
                     isLastQuestion={currentIdx >= sessionQuestions.length - 1}
-                    isPremium={isSubscriptionActive}
+                    isPremium={isSubscriptionActive || isUnsubscribed}
                     onOpenSubscription={onOpenSubscription}
                     aiExplainText={ai.aiExplainText}
                     aiExplainLoading={ai.aiExplainLoading}

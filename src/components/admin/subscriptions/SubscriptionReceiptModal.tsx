@@ -26,7 +26,8 @@ export function SubscriptionReceiptModal({
   const [tgFileLoading, setTgFileLoading] = useState(false);
   const [tgFileError, setTgFileError] = useState('');
 
-  const hasInlineImg = isValidSafeDataUrl(subscriber.receiptImageDataUrl, 220_000);
+  const inlineImg = subscriber.receiptImage || subscriber.receiptImageDataUrl;
+  const hasInlineImg = isValidSafeDataUrl(inlineImg, 220_000);
 
   const resolvedProxyUrl = (() => {
     if (subscriber.receiptFileId && /^[A-Za-z0-9_-]{10,200}$/.test(subscriber.receiptFileId)) {
@@ -106,7 +107,7 @@ export function SubscriptionReceiptModal({
       aria-modal="true"
     >
       <div
-        className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-[#DCE6F5] p-5 sm:p-6 shadow-xl space-y-4"
+        className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white border border-[#DCE6F5] p-5 sm:p-6 shadow-xl space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3">
@@ -127,11 +128,11 @@ export function SubscriptionReceiptModal({
         </div>
 
         {hasInlineImg ? (
-          <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-2 flex items-center justify-center">
+          <div className="rounded-xl border border-[#DCE6F5] bg-[#F8FAFD] p-2.5 flex items-center justify-center">
             <img
-              src={subscriber.receiptImageDataUrl}
+              src={inlineImg}
               alt="Yuklangan to‘lov cheki skrinshoti"
-              className="max-h-[340px] w-auto max-w-full rounded-lg object-contain bg-white"
+              className="max-h-[65vh] w-auto max-w-full rounded-lg object-contain bg-white"
             />
           </div>
         ) : tgFileLoading ? (
@@ -164,13 +165,8 @@ export function SubscriptionReceiptModal({
             </div>
           )
         ) : (
-          <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFD] p-4 text-center text-[12.5px] text-[#64748B]">
-            {tgFileError || 'Skrinshot rasmi saytga yuklanmagan.'}
-            {subscriber.receiptFileId && (
-              <div className="mt-1.5 text-[11px] font-mono break-all text-[#475569]">
-                Telegram File ID: {subscriber.receiptFileId}
-              </div>
-            )}
+          <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFD] p-5 text-center text-[12.5px] font-medium text-[#64748B]">
+            {tgFileError || 'Chek yuklanmagan'}
           </div>
         )}
 

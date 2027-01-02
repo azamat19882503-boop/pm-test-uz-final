@@ -343,22 +343,18 @@ export function registerAdminRoutes(app: Express): void {
     const contact = sanitizeString(req.body?.contact, 64);
     const note = sanitizeString(req.body?.note, 240);
 
-    const rawReceipt = req.body?.receiptImageDataUrl;
-    let receiptImageDataUrl: string | undefined;
-    if (rawReceipt !== undefined && rawReceipt !== null && rawReceipt !== '') {
-      if (!isValidReceiptDataUrl(rawReceipt)) {
-        return res.status(400).json({
-          error: 'Chek rasmi noto‘g‘ri formatda yoki juda katta. JPG, PNG yoki WebP rasm yuklang.',
-        });
-      }
-      receiptImageDataUrl = rawReceipt;
-    }
-
-    if (!receiptImageDataUrl && !note) {
+    const rawReceipt = req.body?.receiptImage ?? req.body?.receiptImageDataUrl;
+    if (typeof rawReceipt !== 'string' || rawReceipt.trim() === '') {
       return res.status(400).json({
-        error: 'Iltimos, to‘lov cheki skrinshotini yuklang yoki to‘lov haqida qisqa izoh qoldiring.',
+        error: 'Iltimos, to‘lov cheki skrinshotini yuklang.',
       });
     }
+    if (!isValidReceiptDataUrl(rawReceipt)) {
+      return res.status(400).json({
+        error: 'Chek rasmi noto‘g‘ri formatda yoki juda katta (maks. 150 KB). JPG, PNG yoki WebP rasm yuklang.',
+      });
+    }
+    const receiptImageDataUrl = rawReceipt;
 
     // Authenticate optional Firebase Bearer token so siteUserId cannot be spoofed
     let verifiedSiteUserId = '';
@@ -421,6 +417,7 @@ export function registerAdminRoutes(app: Express): void {
       deviceLabel: existing?.deviceLabel || '',
       receiptNote: effectiveNote,
       receiptFileId: existing?.receiptFileId,
+      receiptImage: receiptImageDataUrl || existing?.receiptImage || existing?.receiptImageDataUrl,
       receiptImageDataUrl: receiptImageDataUrl || existing?.receiptImageDataUrl,
       source: 'web',
       contact: effectiveContact,

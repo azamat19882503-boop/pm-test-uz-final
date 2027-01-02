@@ -103,6 +103,7 @@ export interface TelegramSubscriberRecord {
   receiptNote: string;
   receiptFileId?: string;
   receiptUrl?: string;
+  receiptImage?: string;
   receiptImageDataUrl?: string;
   source?: 'telegram' | 'web';
   contact?: string;
@@ -131,6 +132,8 @@ export interface PendingApprovalRecord {
   subscriptionEndDate: number | null;
   receiptFileId?: string;
   receiptUrl?: string;
+  receiptImage?: string;
+  receiptImageDataUrl?: string;
   receiptNote?: string;
   approvedAt?: number | null;
   approvedBy?: string;
@@ -527,11 +530,12 @@ export function isValidReceiptDataUrl(val: unknown): val is string {
 
 export function pruneOldReceiptImages(state: AdminOperationalState): void {
   const withImages = Object.values(state.subscribers)
-    .filter((s) => Boolean(s.receiptImageDataUrl))
+    .filter((s) => Boolean(s.receiptImageDataUrl || s.receiptImage))
     .sort((a, b) => b.updatedAt - a.updatedAt);
   if (withImages.length <= MAX_STORED_RECEIPT_IMAGES) return;
   for (const stale of withImages.slice(MAX_STORED_RECEIPT_IMAGES)) {
     delete stale.receiptImageDataUrl;
+    delete stale.receiptImage;
   }
 }
 

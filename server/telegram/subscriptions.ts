@@ -738,6 +738,9 @@ export async function forwardWebReceiptToSubBot(opts: {
     ),
     subscriptionEndDate: prevAppr?.subscriptionEndDate ?? existingSub?.expiresAt ?? null,
     receiptFileId: prevAppr?.receiptFileId || existingSub?.receiptFileId,
+    receiptImage: opts.receiptImageDataUrl || prevAppr?.receiptImage || existingSub?.receiptImage,
+    receiptImageDataUrl:
+      opts.receiptImageDataUrl || prevAppr?.receiptImageDataUrl || existingSub?.receiptImageDataUrl,
     receiptNote:
       opts.note ||
       `Sayt orqali chek yuborildi (${PLAN_DAYS[opts.plan] || days} kunlik)${
@@ -747,6 +750,14 @@ export async function forwardWebReceiptToSubBot(opts: {
     updatedAt: now,
   };
   schedulePersistAdminState();
+
+  const effectiveInlineImage =
+    opts.receiptImageDataUrl ||
+    prevAppr?.receiptImage ||
+    prevAppr?.receiptImageDataUrl ||
+    existingSub?.receiptImage ||
+    existingSub?.receiptImageDataUrl ||
+    '';
 
   const webSaveRes = await savePaymentReceiptToFirestore({
     id: approvalKey,
@@ -763,7 +774,8 @@ export async function forwardWebReceiptToSubBot(opts: {
     fileId: prevAppr?.receiptFileId || existingSub?.receiptFileId || '',
     receiptNote: opts.state.pendingApprovals[approvalKey].receiptNote || '',
     source: 'web',
-    hasInlineImage: Boolean(opts.receiptImageDataUrl),
+    hasInlineImage: Boolean(effectiveInlineImage),
+    receiptImage: effectiveInlineImage || undefined,
     expiresAt: opts.state.pendingApprovals[approvalKey].subscriptionEndDate ?? null,
     createdAtMs: prevAppr?.createdAt || now,
     updatedAtMs: now,

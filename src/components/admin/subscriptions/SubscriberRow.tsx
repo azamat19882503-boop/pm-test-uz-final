@@ -42,8 +42,9 @@ export function SubscriberRow({
   onAction,
   onSyncFirestore,
 }: SubscriberRowProps) {
-  const hasValidReceiptImg = isValidSafeDataUrl(sub.receiptImageDataUrl, 220_000);
-  const canShowReceipt = Boolean(hasValidReceiptImg || sub.receiptNote || sub.receiptFileId || sub.receiptUrl);
+  const inlineReceiptImg = sub.receiptImage || sub.receiptImageDataUrl;
+  const hasValidReceiptImg = isValidSafeDataUrl(inlineReceiptImg, 220_000);
+  const canShowReceipt = Boolean(hasValidReceiptImg || sub.receiptFileId || sub.receiptUrl);
   const canSyncFirestore = Boolean(
     onSyncFirestore && linkedApproval && isLikelyFirestoreUid(linkedApproval.userId),
   );
@@ -128,20 +129,24 @@ export function SubscriberRow({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {canShowReceipt && (
+            {canShowReceipt ? (
               <button
                 type="button"
                 onClick={() => onOpenReceipt(sub)}
                 className="inline-flex items-center gap-2 pr-2.5 pl-1 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
               >
                 <ReceiptThumbnail
-                  inlineDataUrl={sub.receiptImageDataUrl}
+                  inlineDataUrl={inlineReceiptImg}
                   receiptFileId={sub.receiptFileId}
                   receiptUrl={sub.receiptUrl}
                   sizeClass="w-8 h-8"
                 />
                 <span>Chekni ko‘rish</span>
               </button>
+            ) : (
+              <span className="text-[11.5px] font-medium text-[#94A3B8]">
+                Chek yuklanmagan
+              </span>
             )}
 
             <div className="inline-flex items-center gap-1">

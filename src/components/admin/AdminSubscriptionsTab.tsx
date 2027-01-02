@@ -314,6 +314,8 @@ export function AdminSubscriptionsTab({
         subscriptionEndDate: r.expiresAt,
         receiptFileId: r.fileId || undefined,
         receiptUrl: r.receiptUrl || undefined,
+        receiptImage: r.receiptImage || undefined,
+        receiptImageDataUrl: r.receiptImage || undefined,
         receiptNote: r.receiptNote || undefined,
         createdAt: r.createdAtMs,
         updatedAt: r.updatedAtMs,
@@ -336,6 +338,8 @@ export function AdminSubscriptionsTab({
             ...sub,
             receiptFileId: sub.receiptFileId || matchedReceipt.fileId || undefined,
             receiptUrl: sub.receiptUrl || matchedReceipt.receiptUrl || undefined,
+            receiptImage: sub.receiptImage || sub.receiptImageDataUrl || matchedReceipt.receiptImage || undefined,
+            receiptImageDataUrl: sub.receiptImageDataUrl || sub.receiptImage || matchedReceipt.receiptImage || undefined,
             receiptNote: sub.receiptNote || matchedReceipt.receiptNote || '',
             status:
               matchedReceipt.status === 'pending' &&
@@ -393,6 +397,8 @@ export function AdminSubscriptionsTab({
             ...ap,
             receiptFileId: ap.receiptFileId || matchedReceipt.fileId || undefined,
             receiptUrl: ap.receiptUrl || matchedReceipt.receiptUrl || undefined,
+            receiptImage: ap.receiptImage || ap.receiptImageDataUrl || matchedReceipt.receiptImage || undefined,
+            receiptImageDataUrl: ap.receiptImageDataUrl || ap.receiptImage || matchedReceipt.receiptImage || undefined,
             receiptNote: ap.receiptNote || matchedReceipt.receiptNote || undefined,
             updatedAt: Math.max(ap.updatedAt || 0, matchedReceipt.updatedAtMs || 0),
           }
@@ -1265,40 +1271,54 @@ export function AdminSubscriptionsTab({
                           <div className="text-[12px] font-semibold text-[#334155] whitespace-nowrap">
                             {endDateStr ? `${endDateStr} gacha` : 'Tasdiq kutilmoqda'}
                           </div>
-                          {(ap.receiptFileId || ap.receiptUrl || ap.receiptNote) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setReceiptModalApproval(ap);
-                                setReceiptModal({
-                                  telegramId: ap.telegramChatId || ap.userId,
-                                  siteUserId: isLikelyFirestoreUid(ap.userId) ? ap.userId : undefined,
-                                  fullName: ap.fullName,
-                                  username: ap.username,
-                                  plan: ap.plan as SubPlan,
-                                  status: mapApprovalToStatusGroup(ap),
-                                  amountUzs: ap.amountUzs,
-                                  createdAt: ap.createdAt,
-                                  updatedAt: ap.updatedAt,
-                                  expiresAt: ap.subscriptionEndDate,
-                                  accessCode: '',
-                                  deviceLabel: '',
-                                  receiptNote: ap.receiptNote || '',
-                                  receiptFileId: ap.receiptFileId,
-                                  receiptUrl: ap.receiptUrl,
-                                  source: ap.telegramChatId ? 'telegram' : 'web',
-                                });
-                              }}
-                              className="mt-1.5 inline-flex items-center gap-2 pr-2.5 pl-1 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
-                            >
-                              <ReceiptThumbnail
-                                receiptFileId={ap.receiptFileId}
-                                receiptUrl={ap.receiptUrl}
-                                sizeClass="w-8 h-8"
-                              />
-                              <span>Chekni ko‘rish</span>
-                            </button>
-                          )}
+                          {(() => {
+                            const apInlineImg = ap.receiptImage || ap.receiptImageDataUrl;
+                            const hasApImage = Boolean(apInlineImg || ap.receiptFileId || ap.receiptUrl);
+                            if (!hasApImage) {
+                              return (
+                                <div className="mt-1.5 text-[11.5px] font-medium text-[#94A3B8]">
+                                  Chek yuklanmagan
+                                </div>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReceiptModalApproval(ap);
+                                  setReceiptModal({
+                                    telegramId: ap.telegramChatId || ap.userId,
+                                    siteUserId: isLikelyFirestoreUid(ap.userId) ? ap.userId : undefined,
+                                    fullName: ap.fullName,
+                                    username: ap.username,
+                                    plan: ap.plan as SubPlan,
+                                    status: mapApprovalToStatusGroup(ap),
+                                    amountUzs: ap.amountUzs,
+                                    createdAt: ap.createdAt,
+                                    updatedAt: ap.updatedAt,
+                                    expiresAt: ap.subscriptionEndDate,
+                                    accessCode: '',
+                                    deviceLabel: '',
+                                    receiptNote: ap.receiptNote || '',
+                                    receiptFileId: ap.receiptFileId,
+                                    receiptUrl: ap.receiptUrl,
+                                    receiptImage: apInlineImg,
+                                    receiptImageDataUrl: apInlineImg,
+                                    source: ap.telegramChatId ? 'telegram' : 'web',
+                                  });
+                                }}
+                                className="mt-1.5 inline-flex items-center gap-2 pr-2.5 pl-1 py-1 rounded-lg border border-[#D4E0F0] bg-white hover:border-[#2563EB] hover:bg-[#EFF6FF] text-[11.5px] font-semibold text-[#1D4ED8] whitespace-nowrap cursor-pointer transition-colors"
+                              >
+                                <ReceiptThumbnail
+                                  inlineDataUrl={apInlineImg}
+                                  receiptFileId={ap.receiptFileId}
+                                  receiptUrl={ap.receiptUrl}
+                                  sizeClass="w-8 h-8"
+                                />
+                                <span>Chekni ko‘rish</span>
+                              </button>
+                            );
+                          })()}
                           {ap.receiptNote && (
                             <div className="text-[11px] text-[#64748B] mt-1 max-w-[240px] truncate">
                               {ap.receiptNote}

@@ -37,6 +37,7 @@ export interface FirestorePaymentReceipt {
   receiptNote: string;
   source: 'telegram' | 'web';
   hasInlineImage?: boolean;
+  receiptImage?: string;
   expiresAt: number | null;
   reviewedBy?: string;
   createdAtMs: number;
@@ -127,7 +128,13 @@ export async function fetchPaymentReceiptsForAdmin(): Promise<FetchPaymentReceip
       receiptUrl,
       receiptNote: typeof d.receiptNote === 'string' ? d.receiptNote.trim() : '',
       source: d.source === 'web' ? 'web' : 'telegram',
-      hasInlineImage: Boolean(d.hasInlineImage),
+      hasInlineImage: Boolean(d.hasInlineImage || (typeof d.receiptImage === 'string' && d.receiptImage.length > 32) || (typeof d.receiptImageDataUrl === 'string' && d.receiptImageDataUrl.length > 32)),
+      receiptImage:
+        typeof d.receiptImage === 'string' && d.receiptImage.trim()
+          ? d.receiptImage.trim()
+          : typeof d.receiptImageDataUrl === 'string' && d.receiptImageDataUrl.trim()
+            ? d.receiptImageDataUrl.trim()
+            : undefined,
       expiresAt: typeof d.expiresAt === 'number' && Number.isFinite(d.expiresAt) ? d.expiresAt : null,
       reviewedBy: typeof d.reviewedBy === 'string' ? d.reviewedBy : undefined,
       createdAtMs,

@@ -127,10 +127,19 @@ interface AppliedPromo {
 }
 
 const MAX_RAW_FILE_BYTES = 8 * 1024 * 1024;
-const MAX_RECEIPT_DATA_URL_LEN = 190_000;
+const MAX_RECEIPT_BYTES = 150 * 1024;
+const MAX_RECEIPT_DATA_URL_LEN = 206_000;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
-async function compressReceiptScreenshot(file: File): Promise<string> {
+function getDataUrlByteSize(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) return dataUrl.length;
+  const base64 = dataUrl.slice(commaIdx + 1);
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+}
+
+async function compressReceiptScreenshot(file: File): Promise<{ dataUrl: string; sizeKb: number }> {
   if (!ALLOWED_MIME_TYPES.has(file.type)) {
     throw new Error('Faqat JPG, PNG yoki WebP formatidagi rasm yuklash mumkin.');
   }
@@ -147,12 +156,15 @@ async function compressReceiptScreenshot(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const maxSide = 960;
-    const baseScale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-    let width = Math.max(120, Math.round((img.naturalWidth || 640) * baseScale));
-    let height = Math.max(120, Math.round((img.naturalHeight || 640) * baseScale));
+    const maxWidth = 800;
+    const naturalW = img.naturalWidth || 640;
+    const naturalH = img.naturalHeight || 640;
+    const baseScale = naturalW > maxWidth ? maxWidth / naturalW : 1;
+    let width = Math.max(120, Math.round(naturalW * baseScale));
+    let height = Math.max(120, Math.round(naturalH * baseScale));
 
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const qualities = [0.7, 0.62, 0.54, 0.46, 0.38];
+    for (let attempt = 0; attempt < 6; attempt++) {
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
@@ -163,21 +175,24 @@ async function compressReceiptScreenshot(file: File): Promise<string> {
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(img, 0, 0, width, height);
 
-      const quality = Math.max(0.45, 0.78 - attempt * 0.08);
-      const webp = canvas.toDataURL('image/webp', quality);
-      const candidate = webp.startsWith('data:image/webp;base64,')
-        ? webp
-        : canvas.toDataURL('image/jpeg', quality);
-
-      if (candidate.length <= MAX_RECEIPT_DATA_URL_LEN && isValidSafeDataUrl(candidate, MAX_RECEIPT_DATA_URL_LEN)) {
-        return candidate;
+      for (const quality of attempt === 0 ? [0.7, 0.6, 0.5] : qualities) {
+        const candidate = canvas.toDataURL('image/jpeg', quality);
+        const bytes = getDataUrlByteSize(candidate);
+        if (
+          candidate.startsWith('data:image/jpeg;base64,') &&
+          bytes <= MAX_RECEIPT_BYTES &&
+          candidate.length <= MAX_RECEIPT_DATA_URL_LEN &&
+          isValidSafeDataUrl(candidate, MAX_RECEIPT_DATA_URL_LEN)
+        ) {
+          return { dataUrl: candidate, sizeKb: Math.max(1, Math.round(bytes / 1024)) };
+        }
       }
 
-      width = Math.max(180, Math.round(width * 0.78));
-      height = Math.max(180, Math.round(height * 0.78));
+      width = Math.max(240, Math.round(width * 0.8));
+      height = Math.max(240, Math.round(height * 0.8));
     }
 
-    throw new Error('Rasm hajmini yetarlicha kichraytirib bo‘lmadi. Aniqroq kesilgan skrinshot yuklang.');
+    throw new Error('Rasm hajmini 150 KB gacha kichraytirib bo‘lmadi. Aniqroq kesilgan skrinshot yuklang.');
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -209,6 +224,7 @@ export function SubscriptionModal({
   const [note, setNote] = useState('');
   const [receiptDataUrl, setReceiptDataUrl] = useState('');
   const [receiptFileName, setReceiptFileName] = useState('');
+  const [receiptSizeKb, setReceiptSizeKb] = useState<number>(0);
   const [compressing, setCompressing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -370,12 +386,14 @@ export function SubscriptionModal({
     setErrorMsg('');
     setCompressing(true);
     try {
-      const dataUrl = await compressReceiptScreenshot(file);
+      const { dataUrl, sizeKb } = await compressReceiptScreenshot(file);
       setReceiptDataUrl(dataUrl);
       setReceiptFileName(file.name);
+      setReceiptSizeKb(sizeKb);
     } catch (err) {
       setReceiptDataUrl('');
       setReceiptFileName('');
+      setReceiptSizeKb(0);
       setErrorMsg(err instanceof Error ? err.message : 'Chek rasmini yuklashda xatolik yuz berdi.');
     } finally {
       setCompressing(false);
@@ -390,8 +408,8 @@ export function SubscriptionModal({
       setErrorMsg('Iltimos, o‘quvchi yoki ota-ona ism-familiyasini kiriting.');
       return;
     }
-    if (!receiptDataUrl && !note.trim()) {
-      setErrorMsg('To‘lov cheki rasmini yuklang yoki to‘lov haqida qisqa izoh yozing.');
+    if (!receiptDataUrl) {
+      setErrorMsg('Iltimos, avval to‘lov cheki rasmini (skrinshotni) yuklang.');
       return;
     }
 
@@ -436,7 +454,8 @@ export function SubscriptionModal({
             contact: contact.trim(),
             note: note.trim() || `Profil ID: ${telegramCode}`,
             promoCode: appliedPromo?.code || undefined,
-            receiptImageDataUrl: receiptDataUrl || undefined,
+            receiptImage: receiptDataUrl,
+            receiptImageDataUrl: receiptDataUrl,
           }),
         },
         20_000,
@@ -857,7 +876,7 @@ export function SubscriptionModal({
                             {receiptFileName || 'Chek rasmi yuklandi'}
                           </p>
                           <p className="text-[11px] text-emerald-700 mt-0.5">
-                            Yuborishga tayyor.
+                            Yuborishga tayyor{receiptSizeKb > 0 ? ` (${receiptSizeKb} KB, JPEG)` : ''}.
                           </p>
                         </div>
                         <button
@@ -865,6 +884,7 @@ export function SubscriptionModal({
                           onClick={() => {
                             setReceiptDataUrl('');
                             setReceiptFileName('');
+                            setReceiptSizeKb(0);
                           }}
                           className="h-8 w-8 rounded-lg bg-white border border-emerald-200 text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0 cursor-pointer"
                           aria-label="Chek rasmini olib tashlash"
@@ -873,21 +893,26 @@ export function SubscriptionModal({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={compressing}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="w-full rounded-xl border-2 border-dashed border-[#BFDBFE] bg-[#F8FAFD] hover:bg-[#EFF6FF] hover:border-[#60A5FA] transition-colors p-3.5 flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
-                      >
-                        {compressing ? (
-                          <Loader2 className="w-5 h-5 text-[#2563EB] animate-spin shrink-0" />
-                        ) : (
-                          <ImagePlus className="w-5 h-5 text-[#2563EB] shrink-0" />
-                        )}
-                        <span className="text-xs sm:text-sm font-bold text-[#0F2140]">
-                          {compressing ? 'Rasm tayyorlanmoqda...' : 'Chek skrinshotini tanlash (JPG, PNG)'}
-                        </span>
-                      </button>
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          disabled={compressing}
+                          onClick={() => fileInputRef.current?.click()}
+                          className="w-full rounded-xl border-2 border-dashed border-[#BFDBFE] bg-[#F8FAFD] hover:bg-[#EFF6FF] hover:border-[#60A5FA] transition-colors p-3.5 flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {compressing ? (
+                            <Loader2 className="w-5 h-5 text-[#2563EB] animate-spin shrink-0" />
+                          ) : (
+                            <ImagePlus className="w-5 h-5 text-[#2563EB] shrink-0" />
+                          )}
+                          <span className="text-xs sm:text-sm font-bold text-[#0F2140]">
+                            {compressing ? 'Rasm siqilmoqda...' : 'Chek skrinshotini tanlash * (majburiy)'}
+                          </span>
+                        </button>
+                        <p className="text-[11px] font-medium text-amber-700 px-1">
+                          Chekni yuborish uchun to‘lov skrinshotini yuklash majburiy (avtomatik 150 KB gacha siqiladi).
+                        </p>
+                      </div>
                     )}
                   </div>
 
@@ -966,8 +991,8 @@ export function SubscriptionModal({
                   <button
                     type="button"
                     onClick={handleSubmitReceipt}
-                    disabled={submitting || compressing}
-                    className="w-full h-11 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+                    disabled={submitting || compressing || !receiptDataUrl}
+                    className="w-full h-11 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer"
                   >
                     {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
                     <span>

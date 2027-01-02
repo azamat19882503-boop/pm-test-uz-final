@@ -24,6 +24,7 @@ export interface PaymentReceiptWriteInput {
   receiptNote?: string;
   source: 'telegram' | 'web';
   hasInlineImage?: boolean;
+  receiptImage?: string;
   expiresAt?: number | null;
   reviewedBy?: string;
   createdAtMs?: number;
@@ -187,6 +188,14 @@ export async function savePaymentReceiptToFirestore(
   const safeDays = Math.max(0, Math.min(3650, Math.floor(Number(input.days) || 0)));
   const safeAmount = Math.max(0, Math.min(100_000_000, Math.floor(Number(input.amount) || 0)));
 
+  const rawInlineImg = typeof input.receiptImage === 'string' ? input.receiptImage.trim() : '';
+  const safeReceiptImage =
+    rawInlineImg.length > 32 &&
+    rawInlineImg.length <= 215_000 &&
+    /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(rawInlineImg)
+      ? rawInlineImg
+      : '';
+
   const payload: Record<string, unknown> = {
     id: docId,
     userId: String(input.userId || input.telegramId).trim().slice(0, 128),
@@ -205,7 +214,7 @@ export async function savePaymentReceiptToFirestore(
     receiptUrl,
     receiptNote: String(input.receiptNote || '').trim().slice(0, 320),
     source: input.source,
-    hasInlineImage: Boolean(input.hasInlineImage),
+    hasInlineImage: Boolean(input.hasInlineImage || safeReceiptImage),
     expiresAt:
       typeof input.expiresAt === 'number' && Number.isFinite(input.expiresAt)
         ? Math.floor(input.expiresAt)
@@ -213,6 +222,10 @@ export async function savePaymentReceiptToFirestore(
     createdAt: fsCtx.Timestamp.fromMillis(createdMs),
     updatedAt: fsCtx.Timestamp.fromMillis(nowMs),
   };
+
+  if (safeReceiptImage) {
+    payload.receiptImage = safeReceiptImage;
+  }
 
   if (input.reviewedBy) {
     payload.reviewedBy = String(input.reviewedBy).trim().slice(0, 120);
