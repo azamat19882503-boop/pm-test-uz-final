@@ -8,11 +8,6 @@ const EXPLAIN_FETCH_TIMEOUT_MS = 45_000;
 const CLONE_BATCH_FETCH_TIMEOUT_MS = 38_000;
 const HINT_ERROR_MESSAGE = "Ustoz yordamini yuklab bo‘lmadi. Iltimos, qayta urinib ko‘ring.";
 
-export interface AiExplainDebugInfo {
-  model: string;
-  status: number;
-}
-
 function buildClientFallbackDetailedExplanation(
   question: Question,
   selectedOptionIdx: number | null,
@@ -84,7 +79,6 @@ export function useSessionAi({
   const [aiExplainText, setAiExplainText] = useState('');
   const [aiExplainLoading, setAiExplainLoading] = useState(false);
   const [aiExplainError, setAiExplainError] = useState('');
-  const [aiExplainDebug, setAiExplainDebug] = useState<AiExplainDebugInfo | null>(null);
   const explainAbortRef = useRef<AbortController | null>(null);
   const explainRunIdRef = useRef(0);
 
@@ -127,7 +121,6 @@ export function useSessionAi({
     setAiExplainText('');
     setAiExplainLoading(false);
     setAiExplainError('');
-    setAiExplainDebug(null);
     if (includeTwins) {
       twinsRunIdRef.current += 1;
       if (twinsAbortRef.current) {
@@ -247,7 +240,6 @@ export function useSessionAi({
 
     setAiExplainLoading(true);
     setAiExplainError('');
-    setAiExplainDebug(null);
     try {
       const res = await fetchWithTimeout(
         '/api/ai/explain',
@@ -272,41 +264,26 @@ export function useSessionAi({
       const data = await readJsonSafe<{
         explanation?: string;
         fallback?: boolean;
-        debug?: AiExplainDebugInfo;
         error?: string;
       }>(res);
       if (explainRunIdRef.current !== runId) return;
       if (!res.ok || !data?.explanation) {
-        const fallbackText = buildClientFallbackDetailedExplanation(
-          currentQuestion,
-          selectedOption,
+        setAiExplainText(
+          buildClientFallbackDetailedExplanation(currentQuestion, selectedOption),
         );
-        setAiExplainText(fallbackText);
         setAiExplainError('');
-        setAiExplainDebug(
-          data?.debug?.model
-            ? data.debug
-            : { model: 'gemini-2.5-flash', status: res.status || 500 },
-        );
         return;
       }
       setAiExplainText(data.explanation);
-      setAiExplainDebug(data.fallback && data.debug ? data.debug : null);
       if (!data.fallback) {
         void onAiUsed();
       }
-    } catch (err) {
+    } catch {
       if (explainRunIdRef.current !== runId) return;
-      const fallbackText = buildClientFallbackDetailedExplanation(
-        currentQuestion,
-        selectedOption,
+      setAiExplainText(
+        buildClientFallbackDetailedExplanation(currentQuestion, selectedOption),
       );
-      setAiExplainText(fallbackText);
       setAiExplainError('');
-      setAiExplainDebug({
-        model: 'gemini-2.5-flash',
-        status: isFetchTimeoutError(err) ? 504 : 0,
-      });
     } finally {
       if (explainAbortRef.current === controller) {
         explainAbortRef.current = null;
@@ -405,7 +382,6 @@ export function useSessionAi({
     aiExplainText,
     aiExplainLoading,
     aiExplainError,
-    aiExplainDebug,
     twins,
     twinsLoading,
     twinsError,

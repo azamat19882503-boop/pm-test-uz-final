@@ -13,7 +13,6 @@ interface SessionExplanationBoxProps {
   aiExplainText: string;
   aiExplainLoading: boolean;
   aiExplainError: string;
-  aiExplainDebug?: { model: string; status: number } | null;
   onAskAiExplain: () => void;
   twins: CloneQuestion[];
   twinsLoading: boolean;
@@ -32,7 +31,6 @@ export function SessionExplanationBox({
   aiExplainText,
   aiExplainLoading,
   aiExplainError,
-  aiExplainDebug,
   onAskAiExplain,
   twins,
   twinsLoading,
@@ -117,13 +115,6 @@ export function SessionExplanationBox({
           <p className="text-sm text-[#1E3A8A] leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere]">
             {aiExplainText}
           </p>
-          {aiExplainDebug && (
-            <div className="pt-1.5 border-t border-[#BFDBFE]/70 text-[10px] text-[#1E3A8A]/65 font-mono">
-              Texnik ma’lumot:{' '}
-              {aiExplainDebug.status > 0 ? `HTTP ${aiExplainDebug.status}` : 'tarmoq xatosi'} ·{' '}
-              {aiExplainDebug.model}
-            </div>
-          )}
         </div>
       )}
 

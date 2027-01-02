@@ -14,6 +14,7 @@ export const audioAi = new GoogleGenAI({
 
 export const PRIMARY_TEXT_MODEL = 'gemini-2.5-flash';
 export const FALLBACK_TEXT_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-pro'] as const;
+export const INTERACTIONS_FALLBACK_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
 export const TEXT_MODEL_CHAIN: readonly string[] = [
   PRIMARY_TEXT_MODEL,
   ...FALLBACK_TEXT_MODELS,
@@ -129,6 +130,72 @@ export type TextInteractionParams = Omit<
   'model' | 'stream'
 >;
 
+type TextInteractionEndpoint = 'generateContent' | 'interactions';
+
+interface ModelAttemptTarget {
+  model: string;
+  endpoint: TextInteractionEndpoint;
+}
+
+function buildGenerateContentPayload(params: TextInteractionParams) {
+  const rawInput = (params as { input?: unknown }).input;
+  let contents:
+    | string
+    | Array<{
+        role: 'user';
+        parts: Array<
+          { text: string } | { inlineData: { mimeType: string; data: string } }
+        >;
+      }>;
+
+  if (typeof rawInput === 'string') {
+    contents = rawInput;
+  } else if (Array.isArray(rawInput)) {
+    const parts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [];
+    for (const part of rawInput) {
+      if (!part || typeof part !== 'object') continue;
+      const p = part as {
+        type?: unknown;
+        text?: unknown;
+        mime_type?: unknown;
+        data?: unknown;
+      };
+      if (p.type === 'text' && typeof p.text === 'string') {
+        parts.push({ text: p.text });
+      } else if (
+        p.type === 'image' &&
+        typeof p.data === 'string' &&
+        typeof p.mime_type === 'string'
+      ) {
+        parts.push({ inlineData: { mimeType: p.mime_type, data: p.data } });
+      }
+    }
+    contents = [{ role: 'user', parts }];
+  } else {
+    contents = String(rawInput ?? '');
+  }
+
+  const config: Record<string, unknown> = {};
+  const sysInstr = (params as { system_instruction?: unknown }).system_instruction;
+  if (typeof sysInstr === 'string' && sysInstr.trim()) {
+    config.systemInstruction = sysInstr;
+  }
+  const responseFormat = (params as { response_format?: unknown }).response_format;
+  if (responseFormat && typeof responseFormat === 'object') {
+    const rf = responseFormat as { mime_type?: unknown; schema?: unknown };
+    if (typeof rf.mime_type === 'string') {
+      config.responseMimeType = rf.mime_type;
+    }
+    if (rf.schema && typeof rf.schema === 'object') {
+      config.responseJsonSchema = rf.schema;
+    }
+  }
+
+  return { contents, config };
+}
+
 export async function createTextInteractionWithFallback(opts: {
   route: string;
   params: TextInteractionParams;
@@ -137,65 +204,87 @@ export async function createTextInteractionWithFallback(opts: {
   models?: readonly string[];
   requireNonEmptyText?: boolean;
 }) {
-  const models = opts.models && opts.models.length > 0 ? opts.models : TEXT_MODEL_CHAIN;
+  const generateModels = opts.models && opts.models.length > 0 ? opts.models : TEXT_MODEL_CHAIN;
+  const targets: ModelAttemptTarget[] = [
+    ...generateModels.map((model): ModelAttemptTarget => ({ model, endpoint: 'generateContent' })),
+    ...INTERACTIONS_FALLBACK_MODELS.map(
+      (model): ModelAttemptTarget => ({ model, endpoint: 'interactions' }),
+    ),
+  ];
+
   const deadline = Date.now() + Math.max(1_000, opts.timeoutMs);
   const attempts: AiModelAttemptError[] = [];
   let lastError: unknown = null;
 
-  for (let i = 0; i < models.length; i += 1) {
-    const model = models[i];
+  for (let i = 0; i < targets.length; i += 1) {
+    const target = targets[i];
     const remainingMs = deadline - Date.now();
     if (remainingMs < 2_500 && i > 0) {
       break;
     }
-    const hasMoreFallbacks = i < models.length - 1;
+    const hasMoreFallbacks = i < targets.length - 1;
     const attemptTimeoutMs = hasMoreFallbacks
-      ? Math.max(8_000, Math.min(remainingMs, Math.floor(opts.timeoutMs * 0.6)))
+      ? Math.max(8_000, Math.min(remainingMs, Math.floor(opts.timeoutMs * 0.55)))
       : Math.max(3_000, remainingMs);
 
     try {
       const interaction = await runWithTimeout(
-        () =>
-          ai.interactions.create({
+        async () => {
+          if (target.endpoint === 'generateContent') {
+            const payload = buildGenerateContentPayload(opts.params);
+            const response = await ai.models.generateContent({
+              model: target.model,
+              contents: payload.contents,
+              config: payload.config,
+            });
+            return { output_text: response.text ?? '' };
+          }
+          return ai.interactions.create({
             ...opts.params,
-            model,
+            model: target.model,
             stream: false,
-          }),
+          });
+        },
         attemptTimeoutMs,
         opts.timeoutMessage || AI_TIMEOUT_MSG_UZ,
       );
+
       if (opts.requireNonEmptyText && !interaction.output_text?.trim()) {
-        const emptyErr = new Error(`Model ${model} returned empty output_text`);
-        attempts.push({ model, status: 502, message: emptyErr.message });
+        const emptyErr = new Error(`Model ${target.model} (${target.endpoint}) returned empty output_text`);
+        attempts.push({ model: target.model, status: 502, message: emptyErr.message });
         lastError = emptyErr;
         console.error('[AI fallback] Empty response from model:', {
           route: opts.route,
-          model,
+          endpoint: target.endpoint,
+          model: target.model,
           status: 502,
           attempt: i + 1,
-          totalModels: models.length,
+          totalAttempts: targets.length,
         });
         continue;
       }
+
       if (i > 0) {
-        console.info('[AI fallback] Succeeded with fallback model:', {
+        console.info('[AI fallback] Succeeded with fallback target:', {
           route: opts.route,
-          model,
+          endpoint: target.endpoint,
+          model: target.model,
           failedModels: attempts.map((a) => `${a.model}:${a.status}`),
         });
       }
-      return { interaction, modelUsed: model, attempts };
+      return { interaction, modelUsed: target.model, attempts };
     } catch (err) {
       const status = extractAiErrorStatus(err);
       const safeMsg = redactSecrets(err instanceof Error ? err.message : String(err));
-      attempts.push({ model, status, message: safeMsg });
+      attempts.push({ model: target.model, status, message: safeMsg });
       lastError = err;
       console.error('[AI fallback] Model request failed:', {
         route: opts.route,
-        model,
+        endpoint: target.endpoint,
+        model: target.model,
         status,
         attempt: i + 1,
-        totalModels: models.length,
+        totalAttempts: targets.length,
         reason: safeMsg,
       });
 

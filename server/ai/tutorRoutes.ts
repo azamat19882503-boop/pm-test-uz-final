@@ -83,7 +83,7 @@ export function registerTutorRoutes(app: Express): void {
         selectedOption.trim().toLowerCase() === correctOption.trim().toLowerCase(),
     );
 
-    const buildFallbackPayload = (model: string, status: number) => ({
+    const buildFallbackPayload = () => ({
       explanation: buildFallbackDetailedExplanation({
         topic,
         selectedOption,
@@ -92,13 +92,12 @@ export function registerTutorRoutes(app: Express): void {
         baseExplanation,
       }),
       fallback: true,
-      debug: { model, status },
     });
 
     try {
       if (!hasConfiguredGeminiKey()) {
         console.warn('/api/ai/explain: GEMINI_API_KEY is not configured; returning fallback.');
-        return res.json(buildFallbackPayload('gemini-2.5-flash', 503));
+        return res.json(buildFallbackPayload());
       }
 
       const formattedOptions =
@@ -147,7 +146,8 @@ export function registerTutorRoutes(app: Express): void {
 
       const explanation = interaction.output_text?.trim();
       if (!explanation) {
-        return res.json(buildFallbackPayload('gemini-2.5-flash', 502));
+        console.error('/api/ai/explain returned empty output_text; returning fallback.');
+        return res.json(buildFallbackPayload());
       }
 
       return res.json({ explanation });
@@ -158,12 +158,7 @@ export function registerTutorRoutes(app: Express): void {
         debug: mapped.debug,
         message: err instanceof Error ? err.message : String(err),
       });
-      return res.json(
-        buildFallbackPayload(
-          mapped.debug?.model || 'gemini-2.5-flash',
-          mapped.debug?.status || mapped.status || 500,
-        ),
-      );
+      return res.json(buildFallbackPayload());
     }
   });
 
@@ -245,8 +240,6 @@ export function registerTutorRoutes(app: Express): void {
       });
       return res.status(mapped.status).json({
         error: mapped.message,
-        code: `HTTP_${mapped.status}`,
-        debug: mapped.debug,
       });
     }
   });
@@ -311,7 +304,7 @@ export function registerTutorRoutes(app: Express): void {
         debug: mapped.debug,
         message: err instanceof Error ? err.message : String(err),
       });
-      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
+      return res.status(mapped.status).json({ error: mapped.message });
     }
   });
 }

@@ -240,7 +240,7 @@ export function registerBookExtractRoutes(app: Express): void {
           ) {
             return res
               .status(mapped.status)
-              .json({ error: mapped.message, debug: mapped.debug, questions: extracted });
+              .json({ error: mapped.message, questions: extracted });
           }
           errors.push(`${i + 1}-sahifani tahlil qilishda xatolik: ${mapped.message}`);
         }
@@ -254,7 +254,7 @@ export function registerBookExtractRoutes(app: Express): void {
         debug: mapped.debug,
         message: mapped.message,
       });
-      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
+      return res.status(mapped.status).json({ error: mapped.message });
     }
   });
 }

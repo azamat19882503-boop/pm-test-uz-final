@@ -660,7 +660,6 @@ export function DailySessionView({
                     aiExplainText={ai.aiExplainText}
                     aiExplainLoading={ai.aiExplainLoading}
                     aiExplainError={ai.aiExplainError}
-                    aiExplainDebug={ai.aiExplainDebug}
                     onAskAiExplain={() => void ai.handleAskAiExplain()}
                     twins={ai.twins}
                     twinsLoading={ai.twinsLoading}

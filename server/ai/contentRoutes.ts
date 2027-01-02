@@ -196,7 +196,7 @@ export function registerContentRoutes(app: Express): void {
         debug: mapped.debug,
         message: err instanceof Error ? err.message : String(err),
       });
-      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
+      return res.status(mapped.status).json({ error: mapped.message });
     }
   });
 
@@ -253,7 +253,7 @@ export function registerContentRoutes(app: Express): void {
         debug: mapped.debug,
         message: err instanceof Error ? err.message : String(err),
       });
-      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
+      return res.status(mapped.status).json({ error: mapped.message });
     }
   });
 
@@ -505,7 +505,7 @@ export function registerContentRoutes(app: Express): void {
         debug: mapped.debug,
         message: err instanceof Error ? err.message : String(err),
       });
-      return res.status(mapped.status).json({ error: mapped.message, debug: mapped.debug });
+      return res.status(mapped.status).json({ error: mapped.message });
     }
   });
 }
